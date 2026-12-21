@@ -2,10 +2,15 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import type { UserRole } from '../src/types/index.js';
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getSessionSecret(): string {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
+  }
+  return EPHEMERAL_FALLBACK_SECRET;
+}
 
 export interface AuthTokenPayload {
   userId: string;
@@ -41,7 +46,7 @@ export function signAuthToken(payload: Omit<AuthTokenPayload, 'exp'>, ttlHours =
   };
   const encoded = Buffer.from(JSON.stringify(full), 'utf8').toString('base64url');
   const sig = crypto
-    .createHmac('sha256', SESSION_SECRET)
+    .createHmac('sha256', getSessionSecret())
     .update(encoded)
     .digest('base64url');
   return `${encoded}.${sig}`;
@@ -52,7 +57,7 @@ export function verifyAuthToken(token: string): AuthTokenPayload | null {
     const [encoded, sig] = token.split('.');
     if (!encoded || !sig) return null;
     const expectedSig = crypto
-      .createHmac('sha256', SESSION_SECRET)
+      .createHmac('sha256', getSessionSecret())
       .update(encoded)
       .digest('base64url');
     const a = Buffer.from(sig);

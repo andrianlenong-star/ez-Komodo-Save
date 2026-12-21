@@ -2,8 +2,8 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import { useCallback, useEffect, useState } from 'react';
-import { api, setAuthToken } from './services/api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, setAuthToken, setOnSessionExpired } from './services/api';
 import type {
   GameConfig,
   GameMode,
@@ -136,6 +136,22 @@ export default function App() {
     setCurrentUser(null);
     setView('home');
   };
+
+  const currentUserRef = useRef<UserProfile | null>(null);
+  currentUserRef.current = currentUser;
+
+  useEffect(() => {
+    setOnSessionExpired((message) => {
+      const prevUser = currentUserRef.current;
+      setCurrentUser(null);
+      setView('home');
+      if (prevUser) {
+        setAuthModalRole(prevUser.role);
+      }
+      setAppNotice(message || 'Sesi tidak valid atau telah berakhir. Silakan masuk ulang.');
+    });
+    return () => setOnSessionExpired(null);
+  }, []);
 
   const handleExitGame = () => {
     setView(returnView === 'dashboard' && currentUser ? 'dashboard' : 'home');

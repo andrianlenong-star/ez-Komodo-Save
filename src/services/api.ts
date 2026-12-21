@@ -20,6 +20,7 @@ import type { QuestionOutcome } from '../utils/gameEngine';
 
 // Session token held strictly in JS memory (never localStorage/sessionStorage)
 let memoryToken: string | null = null;
+let sessionExpiredHandler: ((message: string) => void) | null = null;
 
 export function setAuthToken(token: string | null) {
   memoryToken = token;
@@ -27,6 +28,10 @@ export function setAuthToken(token: string | null) {
 
 export function getAuthToken(): string | null {
   return memoryToken;
+}
+
+export function setOnSessionExpired(handler: ((message: string) => void) | null) {
+  sessionExpiredHandler = handler;
 }
 
 export type StudentLoginResponse =
@@ -83,12 +88,22 @@ async function apiFetch<T>(
 
   const data = await readJsonSafely(res);
   if (!res.ok) {
-    throw buildApiClientError({
+    const err = buildApiClientError({
       status: res.status,
       url,
       featureName,
       serverError: typeof data.error === 'string' ? data.error : undefined,
     });
+    const isAuthCredentialRoute =
+      url.includes('/api/auth/login') ||
+      url.includes('/api/auth/register') ||
+      url.includes('/api/auth/student-login') ||
+      url.includes('/api/auth/student-register');
+    if (res.status === 401 && memoryToken && !isAuthCredentialRoute) {
+      memoryToken = null;
+      sessionExpiredHandler?.(err.message);
+    }
+    throw err;
   }
   return data as T;
 }

@@ -213,9 +213,26 @@ export function getQuestionAnswerForPin(pin: string, questionIndex: number): {
 }
 
 export function setupRealtimeWebSocket(server: HttpServer) {
-  const wss = new WebSocketServer({ server, path: '/ws/live' });
+  const wss = new WebSocketServer({ noServer: true });
   wss.on('error', (err) => {
     console.error('Realtime WebSocket error:', err);
+  });
+
+  // Only handle /ws/live upgrades so other WebSocket handlers (e.g. Vite HMR)
+  // sharing the same HTTP server are never aborted by ws.
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== '/ws/live') {
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
 
   wss.on('connection', (ws) => {
