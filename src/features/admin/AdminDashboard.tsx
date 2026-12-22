@@ -1,25 +1,36 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, LogOut, Settings, ShieldCheck, Users } from 'lucide-react';
+import { BookOpen, GraduationCap, LogOut, Settings, ShieldCheck, Trash2, Trophy, Users } from 'lucide-react';
 import { api } from '../../services/api';
-import type { AppSettings, AuditLogItem, SubjectItem, UserProfile } from '../../types/index';
+import type { AppSettings, AuditLogItem, LeaderboardEntry, SubjectItem, UserProfile } from '../../types/index';
 
 interface AdminDashboardProps {
   user: UserProfile;
+  leaderboard: LeaderboardEntry[];
+  onOpenTeacherDashboard: () => void;
+  onDeleteLeaderboardEntry: (userId: string) => Promise<void>;
+  onClearLeaderboard: () => Promise<void>;
   onLogout: () => void;
   onBackHome: () => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
+  leaderboard,
+  onOpenTeacherDashboard,
+  onDeleteLeaderboardEntry,
+  onClearLeaderboard,
   onLogout,
   onBackHome,
 }) => {
-  const [tab, setTab] = useState<'users' | 'subjects' | 'settings' | 'logs'>('users');
-  const [users, setUsers] = useState<Array<UserProfile & { isActive: boolean }>>([]);
+  const [tab, setTab] = useState<'users' | 'leaderboard' | 'subjects' | 'settings' | 'logs'>('users');
+  const [users, setUsers] = useState<Array<UserProfile & { isActive: boolean; isOwner?: boolean }>>([]);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [logs, setLogs] = useState<AuditLogItem[]>([]);
   const [notice, setNotice] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [confirmDeleteScoreId, setConfirmDeleteScoreId] = useState<string | null>(null);
+  const [confirmClearScores, setConfirmClearScores] = useState(false);
 
   // New Subject Form
   const [subCode, setSubCode] = useState('');
@@ -30,7 +41,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
   const [newPass, setNewPass] = useState('');
-  const [newRole, setNewRole] = useState<'teacher' | 'student' | 'super_admin'>('teacher');
+  const [newRole, setNewRole] = useState<'teacher' | 'student'>('teacher');
 
   const loadOverview = async () => {
     try {
@@ -125,7 +136,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <p className="text-xs font-medium text-[#FCD34D]">{user.fullName}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenTeacherDashboard}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B] px-4 py-2 text-xs font-bold text-[#0F1D33] hover:bg-[#FBBF24] transition-colors"
+            >
+              <GraduationCap className="h-3.5 w-3.5" /> Dasbor Guru
+            </button>
             <button
               type="button"
               onClick={onBackHome}
@@ -148,6 +166,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <nav className="flex flex-wrap gap-1.5 rounded-2xl bg-white p-1.5 border border-[#D4DCE8] shadow-xs">
           {[
             { id: 'users', label: `Akun & Peran (${users.length})`, icon: Users },
+            { id: 'leaderboard', label: `Papan Skor (${leaderboard.length})`, icon: Trophy },
             { id: 'subjects', label: `Mata Pelajaran (${subjects.length})`, icon: BookOpen },
             { id: 'settings', label: 'Pengaturan Aplikasi & AI', icon: Settings },
             { id: 'logs', label: `Log Audit (${logs.length})`, icon: ShieldCheck },
@@ -212,12 +231,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               />
               <select
                 value={newRole}
-                onChange={(e) => setNewRole(e.target.value as typeof newRole)}
+                onChange={(e) => setNewRole(e.target.value as 'teacher' | 'student')}
                 className="w-full rounded-xl border border-[#CBD5E1] px-3 py-2 text-sm focus:border-[#172A46] focus:outline-none"
               >
                 <option value="teacher">Guru</option>
                 <option value="student">Siswa</option>
-                <option value="super_admin">Super Admin</option>
               </select>
               <button
                 type="submit"
@@ -234,41 +252,233 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <th className="py-2 pr-3">Nama</th>
                     <th className="py-2 pr-3">Email</th>
                     <th className="py-2 pr-3">Peran</th>
-                    <th className="py-2 text-right">Status</th>
+                    <th className="py-2 pr-3 text-right">Status</th>
+                    <th className="py-2 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F7]">
-                  {users.map((u) => (
-                    <tr key={u.id}>
-                      <td className="py-2.5 pr-3 font-semibold text-[#172A46]">{u.fullName}</td>
-                      <td className="py-2.5 pr-3 text-[#475569]">{u.email}</td>
-                      <td className="py-2.5 pr-3 font-mono text-[#334155]">{u.role}</td>
-                      <td className="py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await api.adminUpdateUser(u.id, {
-                                role: u.role,
-                                isActive: !u.isActive,
-                              });
-                              await loadOverview();
-                            } catch (err) {
-                              setNotice({
-                                type: 'err',
-                                msg: err instanceof Error ? err.message : 'Gagal mengubah status akun.',
-                              });
-                            }
-                          }}
-                          className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-colors ${
-                            u.isActive ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#EEF2F7] text-[#475569]'
-                          }`}
-                        >
-                          {u.isActive ? 'Aktif' : 'Nonaktif'}
-                        </button>
+                  {users.map((u) => {
+                    const isOwner = Boolean(u.isOwner);
+                    return (
+                      <tr key={u.id}>
+                        <td className="py-2.5 pr-3 font-semibold text-[#172A46]">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span>{u.fullName}</span>
+                            {isOwner && (
+                              <span className="rounded-md border border-[#F59E0B]/50 bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E]">
+                                Pemilik
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-3 text-[#475569]">{u.email}</td>
+                        <td className="py-2.5 pr-3 font-mono text-[#334155]">{u.role}</td>
+                        <td className="py-2.5 pr-3 text-right">
+                          {isOwner ? (
+                            <span className="inline-block rounded-lg bg-[#ECFDF5] px-2.5 py-1 text-xs font-bold text-[#047857]">
+                              Aktif
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await api.adminUpdateUser(u.id, {
+                                    role: u.role,
+                                    isActive: !u.isActive,
+                                  });
+                                  await loadOverview();
+                                } catch (err) {
+                                  setNotice({
+                                    type: 'err',
+                                    msg: err instanceof Error ? err.message : 'Gagal mengubah status akun.',
+                                  });
+                                }
+                              }}
+                              className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-colors ${
+                                u.isActive ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-[#EEF2F7] text-[#475569]'
+                              }`}
+                            >
+                              {u.isActive ? 'Aktif' : 'Nonaktif'}
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap">
+                          {isOwner ? (
+                            <span className="text-[11px] text-[#94A3B8]">Dilindungi</span>
+                          ) : confirmDeleteUserId === u.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await api.adminDeleteUser(u.id);
+                                    setConfirmDeleteUserId(null);
+                                    setNotice({ type: 'ok', msg: `Akun ${u.fullName} berhasil dihapus.` });
+                                    await loadOverview();
+                                  } catch (err) {
+                                    setNotice({
+                                      type: 'err',
+                                      msg: err instanceof Error ? err.message : 'Gagal menghapus akun.',
+                                    });
+                                  }
+                                }}
+                                className="rounded-lg bg-[#B91C1C] px-2 py-1 text-[11px] font-bold text-white hover:bg-[#991B1B]"
+                              >
+                                Ya
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(null)}
+                                className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-bold text-[#475569] hover:bg-[#EEF2F7]"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUserId(u.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[11px] font-bold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+                            >
+                              <Trash2 className="h-3 w-3" /> Hapus
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'leaderboard' && (
+          <div className="rounded-2xl border border-[#D4DCE8] bg-white p-5 shadow-xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#172A46]">Kelola Papan Skor ({leaderboard.length})</h2>
+                <p className="text-xs text-[#475569]">Hapus entri skor siswa tertentu atau kosongkan seluruh papan skor.</p>
+              </div>
+              {leaderboard.length > 0 && (
+                confirmClearScores ? (
+                  <div className="inline-flex items-center gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3 py-1.5">
+                    <span className="text-xs font-semibold text-[#991B1B]">Hapus semua skor?</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await onClearLeaderboard();
+                          setConfirmClearScores(false);
+                          setNotice({ type: 'ok', msg: 'Seluruh data papan skor berhasil dihapus.' });
+                        } catch (err) {
+                          setNotice({
+                            type: 'err',
+                            msg: err instanceof Error ? err.message : 'Gagal menghapus seluruh papan skor.',
+                          });
+                        }
+                      }}
+                      className="rounded-lg bg-[#B91C1C] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#991B1B]"
+                    >
+                      Ya
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearScores(false)}
+                      className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-bold text-[#475569] hover:bg-[#EEF2F7]"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearScores(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs font-bold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Hapus Semua Skor
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#D4DCE8] text-[#475569]">
+                    <th className="py-2 pr-3">#</th>
+                    <th className="py-2 pr-3">Nama Siswa</th>
+                    <th className="py-2 pr-3">Kelas</th>
+                    <th className="py-2 pr-3 text-right">Game</th>
+                    <th className="py-2 pr-3 text-right">Akurasi</th>
+                    <th className="py-2 pr-3 text-right">Total Poin</th>
+                    <th className="py-2 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF2F7]">
+                  {leaderboard.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-sm text-[#64748B]">
+                        Belum ada data skor yang tersimpan di papan skor.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    leaderboard.map((entry, idx) => (
+                      <tr key={entry.userId}>
+                        <td className="py-2.5 pr-3 font-mono font-bold text-[#475569]">{entry.rank || idx + 1}</td>
+                        <td className="py-2.5 pr-3 font-semibold text-[#172A46]">{entry.displayName}</td>
+                        <td className="py-2.5 pr-3 text-[#475569]">{entry.className || '-'}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono tabular-nums">{entry.gamesPlayed}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono tabular-nums">{entry.accuracy}%</td>
+                        <td className="py-2.5 pr-3 text-right font-mono font-bold tabular-nums text-[#C2410C]">
+                          {entry.totalPoints}
+                        </td>
+                        <td className="py-2.5 text-right whitespace-nowrap">
+                          {confirmDeleteScoreId === entry.userId ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await onDeleteLeaderboardEntry(entry.userId);
+                                    setConfirmDeleteScoreId(null);
+                                    setNotice({
+                                      type: 'ok',
+                                      msg: `Skor ${entry.displayName} berhasil dihapus.`,
+                                    });
+                                  } catch (err) {
+                                    setNotice({
+                                      type: 'err',
+                                      msg: err instanceof Error ? err.message : 'Gagal menghapus skor.',
+                                    });
+                                  }
+                                }}
+                                className="rounded-lg bg-[#B91C1C] px-2 py-1 text-[11px] font-bold text-white hover:bg-[#991B1B]"
+                              >
+                                Ya
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteScoreId(null)}
+                                className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-bold text-[#475569] hover:bg-[#EEF2F7]"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteScoreId(entry.userId)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[11px] font-bold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+                            >
+                              <Trash2 className="h-3 w-3" /> Hapus
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>

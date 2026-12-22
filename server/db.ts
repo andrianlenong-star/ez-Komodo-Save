@@ -3,13 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { hashPassword } from './auth.js';
+import { getAdminDefaultPasscode, getOwnerEmail, hashPassword } from './auth.js';
 import { SEED_ACHIEVEMENTS, SEED_QUESTIONS, SEED_SUBJECTS } from './seedData.js';
 import {
   cleanDisplayText,
   normalizeSchoolName,
   normalizeStudentName,
 } from '../src/utils/studentIdentity.js';
+
+export const OWNER_UNCLAIMED_HASH = '!unclaimed-owner!';
 
 function resolveDatabasePath(): string {
   const isServerless =
@@ -297,7 +299,56 @@ export function initDatabase() {
     seedInitialData();
     backfillStudentIdentityFields();
   }
+  ensureOwnerAdminAccount();
   databaseInitialized = true;
+}
+
+export function ensureOwnerAdminAccount() {
+  const ownerEmail = getOwnerEmail();
+  const envPass = getAdminDefaultPasscode();
+
+  const existingOwner = db
+    .prepare('SELECT id, role, is_active, password_hash FROM profiles WHERE lower(email) = lower(?)')
+    .get(ownerEmail) as
+    | { id: string; role: string; is_active: number; password_hash: string }
+    | undefined;
+
+  if (!existingOwner) {
+    const passwordHash = envPass ? hashPassword(envPass) : OWNER_UNCLAIMED_HASH;
+    db.prepare(
+      `INSERT INTO profiles (id, email, password_hash, full_name, display_name, role, is_active)
+       VALUES (?, ?, ?, ?, ?, 'super_admin', 1)`,
+    ).run(
+      'usr-owner',
+      ownerEmail,
+      passwordHash,
+      'Pemilik EduZone',
+      'Pemilik (Admin)',
+    );
+  } else {
+    db.prepare(
+      `UPDATE profiles SET role = 'super_admin', is_active = 1 WHERE id = ?`,
+    ).run(existingOwner.id);
+    if (envPass && existingOwner.password_hash === OWNER_UNCLAIMED_HASH) {
+      db.prepare('UPDATE profiles SET password_hash = ? WHERE id = ?').run(
+        hashPassword(envPass),
+        existingOwner.id,
+      );
+    }
+  }
+
+  // Strictly revoke super_admin privileges from any non-owner email (including legacy demo admin@eduzone.id)
+  const otherAdmins = db
+    .prepare(`SELECT id, email FROM profiles WHERE role = 'super_admin' AND lower(email) != lower(?)`)
+    .all(ownerEmail) as Array<{ id: string; email: string }>;
+
+  for (const row of otherAdmins) {
+    if (row.id === 'usr-admin' || row.email.toLowerCase() === 'admin@eduzone.id') {
+      db.prepare(`UPDATE profiles SET role = 'teacher', is_active = 0 WHERE id = ?`).run(row.id);
+    } else {
+      db.prepare(`UPDATE profiles SET role = 'teacher' WHERE id = ?`).run(row.id);
+    }
+  }
 }
 
 function ensureProfileSchoolSchema() {
@@ -406,18 +457,19 @@ function seedInitialData() {
     insertTopic.run('top-5', 'sub-ipas', 4, 'Fotosintesis dan Ekosistem');
     insertTopic.run('top-6', 'sub-pancasila', 4, 'Simbol Pancasila & Kebersamaan');
 
-    // Demo Users (passwords hashed via scrypt)
-    const adminPass = process.env.ADMIN_DEFAULT_PASSCODE || 'AdminKomodo2026!';
+    // Owner Super Admin & Demo Teacher/Student Users (passwords hashed via scrypt; never hardcode owner password)
+    const ownerEmail = getOwnerEmail();
+    const envAdminPass = getAdminDefaultPasscode();
     const insertUser = db.prepare(
       `INSERT INTO profiles (id, email, password_hash, full_name, display_name, role, student_id_code, grade_level, school_name, normalized_name, normalized_school)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     insertUser.run(
-      'usr-admin',
-      'admin@eduzone.id',
-      hashPassword(adminPass),
-      'Administrator EduZone',
-      'Admin Utama',
+      'usr-owner',
+      ownerEmail,
+      envAdminPass ? hashPassword(envAdminPass) : OWNER_UNCLAIMED_HASH,
+      'Pemilik EduZone',
+      'Pemilik (Admin)',
       'super_admin',
       null,
       null,
@@ -707,8 +759,8 @@ function seedInitialData() {
 
     // Initial Audit Log
     writeAuditLog(
-      'usr-admin',
-      'Administrator EduZone',
+      'usr-owner',
+      'Pemilik EduZone',
       'super_admin',
       'SYSTEM_SEED',
       'database',

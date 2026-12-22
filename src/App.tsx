@@ -12,11 +12,12 @@ import type {
   SubjectItem,
   UserProfile,
 } from './types/index';
-import { PublicHomepage } from './features/homepage/PublicHomepage';
+import { PublicHomepage, type HomepageFeatureKey } from './features/homepage/PublicHomepage';
 import { WordRescueGame } from './features/game/WordRescueGame';
 import { LiveClassroomPlayer } from './features/classroom/LiveClassroomPlayer';
 import { AuthModal } from './features/auth/AuthModal';
-import { TeacherDashboard } from './features/teacher/TeacherDashboard';
+import { TeacherDashboard, type TeacherDashboardTab } from './features/teacher/TeacherDashboard';
+import type { QuestionStudioTab } from './features/question-studio/QuestionStudio';
 import { StudentDashboard } from './features/student/StudentDashboard';
 import { AdminDashboard } from './features/admin/AdminDashboard';
 
@@ -41,6 +42,9 @@ export default function App() {
   const [activePin, setActivePin] = useState('');
 
   const [authModalRole, setAuthModalRole] = useState<'teacher' | 'student' | 'super_admin' | null>(null);
+  const [adminViewMode, setAdminViewMode] = useState<'admin' | 'teacher'>('admin');
+  const [teacherInitialTab, setTeacherInitialTab] = useState<TeacherDashboardTab>('overview');
+  const [teacherStudioTab, setTeacherStudioTab] = useState<QuestionStudioTab>('bank');
   const [loadingPlay, setLoadingPlay] = useState(false);
   const [appNotice, setAppNotice] = useState('');
 
@@ -124,8 +128,64 @@ export default function App() {
     setView('live_player');
   };
 
+  const handleOpenFeature = (feature: HomepageFeatureKey) => {
+    setAppNotice('');
+    if (feature === 'quick_play') {
+      void startQuickPlay('classic', undefined, 'home');
+      return;
+    }
+
+    if (feature === 'custom_questions') {
+      setTeacherInitialTab('studio');
+      setTeacherStudioTab('manual');
+      if (currentUser?.role === 'teacher') setView('dashboard');
+      else if (currentUser?.role === 'super_admin') {
+        setAdminViewMode('teacher');
+        setView('dashboard');
+      } else setAuthModalRole('teacher');
+      return;
+    }
+
+    if (feature === 'ai_generator') {
+      setTeacherInitialTab('studio');
+      setTeacherStudioTab('ai');
+      if (currentUser?.role === 'teacher') setView('dashboard');
+      else if (currentUser?.role === 'super_admin') {
+        setAdminViewMode('teacher');
+        setView('dashboard');
+      } else setAuthModalRole('teacher');
+      return;
+    }
+
+    if (feature === 'live_class') {
+      setTeacherInitialTab('live');
+      if (currentUser?.role === 'teacher' || currentUser?.role === 'student') {
+        setView('dashboard');
+      } else if (currentUser?.role === 'super_admin') {
+        setAdminViewMode('teacher');
+        setView('dashboard');
+      } else {
+        setAuthModalRole('teacher');
+      }
+      return;
+    }
+
+    if (feature === 'progress') {
+      setTeacherInitialTab('reports');
+      if (currentUser?.role === 'teacher' || currentUser?.role === 'student') {
+        setView('dashboard');
+      } else if (currentUser?.role === 'super_admin') {
+        setAdminViewMode('teacher');
+        setView('dashboard');
+      } else {
+        setAuthModalRole('teacher');
+      }
+    }
+  };
+
   const handleAuthSuccess = (user: UserProfile) => {
     setCurrentUser(user);
+    setAdminViewMode('admin');
     setAuthModalRole(null);
     setAppNotice('');
     setView('dashboard');
@@ -134,7 +194,34 @@ export default function App() {
   const handleLogout = () => {
     setAuthToken(null);
     setCurrentUser(null);
+    setAdminViewMode('admin');
+    setTeacherInitialTab('overview');
+    setTeacherStudioTab('bank');
     setView('home');
+  };
+
+  const handleDeleteLeaderboardEntry = async (userId: string) => {
+    try {
+      await api.deleteLeaderboardEntry(userId);
+      setAppNotice('Skor siswa berhasil dihapus dari papan skor.');
+      await refreshCatalog();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghapus skor siswa.';
+      setAppNotice(msg);
+      throw err;
+    }
+  };
+
+  const handleClearLeaderboard = async () => {
+    try {
+      await api.clearLeaderboard();
+      setAppNotice('Seluruh data papan skor berhasil dihapus.');
+      await refreshCatalog();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghapus seluruh papan skor.';
+      setAppNotice(msg);
+      throw err;
+    }
   };
 
   const currentUserRef = useRef<UserProfile | null>(null);
@@ -207,15 +294,22 @@ export default function App() {
         />
       )}
 
-      {view === 'dashboard' && currentUser?.role === 'teacher' && (
-        <TeacherDashboard
-          user={currentUser}
-          subjects={subjects}
-          onPreviewGame={(gameId) => void playGameById(gameId, 'dashboard')}
-          onLogout={handleLogout}
-          onBackHome={() => setView('home')}
-        />
-      )}
+      {view === 'dashboard' &&
+        (currentUser?.role === 'teacher' ||
+          (currentUser?.role === 'super_admin' && adminViewMode === 'teacher')) && (
+          <TeacherDashboard
+            user={currentUser}
+            subjects={subjects}
+            initialTab={teacherInitialTab}
+            initialStudioTab={teacherStudioTab}
+            onOpenAdminPanel={
+              currentUser.role === 'super_admin' ? () => setAdminViewMode('admin') : undefined
+            }
+            onPreviewGame={(gameId) => void playGameById(gameId, 'dashboard')}
+            onLogout={handleLogout}
+            onBackHome={() => setView('home')}
+          />
+        )}
 
       {view === 'dashboard' && currentUser?.role === 'student' && (
         <StudentDashboard
@@ -228,9 +322,13 @@ export default function App() {
         />
       )}
 
-      {view === 'dashboard' && currentUser?.role === 'super_admin' && (
+      {view === 'dashboard' && currentUser?.role === 'super_admin' && adminViewMode === 'admin' && (
         <AdminDashboard
           user={currentUser}
+          leaderboard={leaderboard}
+          onOpenTeacherDashboard={() => setAdminViewMode('teacher')}
+          onDeleteLeaderboardEntry={handleDeleteLeaderboardEntry}
+          onClearLeaderboard={handleClearLeaderboard}
           onLogout={handleLogout}
           onBackHome={() => setView('home')}
         />
@@ -245,7 +343,18 @@ export default function App() {
           currentUser={currentUser}
           onStartQuickPlay={(mode, subjectId) => void startQuickPlay(mode, subjectId, 'home')}
           onPlayGameById={(gameId) => void playGameById(gameId, 'home')}
-          onOpenAuth={(roleTab) => setAuthModalRole(roleTab)}
+          onOpenFeature={handleOpenFeature}
+          onDeleteLeaderboardEntry={async (userId) => {
+            await handleDeleteLeaderboardEntry(userId).catch(() => undefined);
+          }}
+          onClearLeaderboard={async () => {
+            await handleClearLeaderboard().catch(() => undefined);
+          }}
+          onOpenAuth={(roleTab) => {
+            setTeacherInitialTab('overview');
+            setTeacherStudioTab('bank');
+            setAuthModalRole(roleTab);
+          }}
           onGoDashboard={() => {
             if (currentUser) setView('dashboard');
             else setAuthModalRole('student');

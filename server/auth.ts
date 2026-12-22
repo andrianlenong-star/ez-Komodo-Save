@@ -101,6 +101,19 @@ export function optionalAuth(req: AuthenticatedRequest, _res: Response, next: Ne
   next();
 }
 
+export function getOwnerEmail(): string {
+  return (process.env.OWNER_ADMIN_EMAIL?.trim().toLowerCase() || 'andrian.lenong@gmail.com');
+}
+
+export function getAdminDefaultPasscode(): string {
+  return process.env.ADMIN_DEFAULT_PASSCODE?.trim() || '';
+}
+
+export function isOwnerEmail(email: unknown): boolean {
+  if (typeof email !== 'string') return false;
+  return email.trim().toLowerCase() === getOwnerEmail();
+}
+
 export function requireRole(...roles: UserRole[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
@@ -110,6 +123,25 @@ export function requireRole(...roles: UserRole[]) {
     if (!roles.includes(req.user.role)) {
       res.status(403).json({
         error: 'Anda tidak memiliki izin untuk mengakses fitur ini.',
+      });
+      return;
+    }
+    next();
+  };
+}
+
+export function createRequireOwnerAdmin(
+  lookupUserById: (id: string) => { id: string; email: string; role: string; is_active: number } | undefined,
+) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      res.status(401).json({ error: 'Autentikasi diperlukan.' });
+      return;
+    }
+    const dbUser = lookupUserById(req.user.userId);
+    if (!dbUser || dbUser.is_active !== 1 || dbUser.role !== 'super_admin' || !isOwnerEmail(dbUser.email)) {
+      res.status(403).json({
+        error: 'Fitur Admin hanya dapat diakses oleh pemilik aplikasi.',
       });
       return;
     }

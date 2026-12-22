@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -6,6 +6,8 @@ import {
   Lock,
   Mail,
   School,
+  ShieldCheck,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
@@ -42,29 +44,64 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [ownerNeedsSetup, setOwnerNeedsSetup] = useState(false);
 
   const isStudentMode = roleTab === 'student';
+  const isOwnerSetupMode = roleTab === 'super_admin' && mode === 'login' && ownerNeedsSetup;
+
+  useEffect(() => {
+    let active = true;
+    if (roleTab !== 'super_admin') return;
+    api
+      .getOwnerStatus()
+      .then((res) => {
+        if (active) setOwnerNeedsSetup(Boolean(res.needsSetup));
+      })
+      .catch(() => {
+        if (active) setOwnerNeedsSetup(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [roleTab]);
 
   const modalTitle = isStudentMode
     ? mode === 'login'
       ? 'Selamat Datang, Siswa!'
       : 'Daftar sebagai Siswa'
-    : mode === 'login'
-      ? 'Masuk ke EduZone'
-      : 'Daftar Akun Baru';
+    : isOwnerSetupMode
+      ? 'Aktivasi Akun Pemilik'
+      : mode === 'login'
+        ? 'Masuk ke EduZone'
+        : 'Daftar Akun Baru';
 
   const modalSubtitle = isStudentMode
     ? mode === 'login'
       ? 'Cukup masukkan nama lengkap, kelas, dan asal sekolahmu.'
       : 'Ayo buat akun siswa tanpa email atau kata sandi!'
-    : 'Akses Guru dan Super Admin menggunakan email dan kata sandi.';
+    : isOwnerSetupMode
+      ? 'Atur kata sandi pertama untuk email pemilik aplikasi (sekali pakai).'
+      : 'Akses Guru dan Pemilik Admin menggunakan email dan kata sandi.';
 
   const resetFeedback = () => {
     setError('');
     setCandidates([]);
   };
 
-  const fillDemo = (target: 'teacher' | 'student' | 'super_admin') => {
+  const clearFormFields = () => {
+    resetFeedback();
+    if (isStudentMode) {
+      setFullName('');
+      setGradeLevel(5);
+      setSchoolName('');
+    } else {
+      setEmail('');
+      setPassword('');
+      setFullName('');
+    }
+  };
+
+  const fillDemo = (target: 'teacher' | 'student') => {
     setMode('login');
     setRoleTab(target);
     resetFeedback();
@@ -72,12 +109,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setFullName('Raka Pratama');
       setGradeLevel(5);
       setSchoolName('SD Negeri Harapan Bangsa');
-    } else if (target === 'teacher') {
+    } else {
       setEmail('guru@eduzone.id');
       setPassword('GuruKomodo2026!');
-    } else {
-      setEmail('admin@eduzone.id');
-      setPassword('AdminKomodo2026!');
     }
   };
 
@@ -152,7 +186,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       return;
     }
 
-    // Teacher & Super Admin flow (Email + Password unchanged)
+    // Owner first-run setup flow
+    if (isOwnerSetupMode) {
+      if (!email.trim() || !password) {
+        setError('Masukkan email pemilik dan kata sandi baru (minimal 8 karakter).');
+        return;
+      }
+      if (password.length < 8) {
+        setError('Kata sandi pemilik minimal 8 karakter.');
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await api.ownerSetup({
+          email: email.trim(),
+          password,
+          fullName: fullName.trim() || undefined,
+        });
+        setOwnerNeedsSetup(false);
+        setAuthToken(res.token);
+        onSuccess(res.user);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Gagal mengaktifkan akun pemilik.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    // Teacher & Owner Admin flow (Email + Password)
     if (!email.trim() || !password) {
       setError('Email dan kata sandi wajib diisi.');
       return;
@@ -378,10 +440,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </>
           ) : (
             <>
-              {mode === 'register' && (
+              {isOwnerSetupMode && (
+                <div className="rounded-xl border border-[#F59E0B] bg-[#FEF3C7]/70 px-3.5 py-2.5 text-xs font-medium text-[#78350F] flex items-start gap-2">
+                  <ShieldCheck className="h-4 w-4 shrink-0 text-[#B45309] mt-0.5" />
+                  <span>
+                    Mode aktivasi pertama aktif. Masukkan email pemilik aplikasi dan buat kata sandi baru (minimal 8 karakter).
+                  </span>
+                </div>
+              )}
+
+              {(mode === 'register' || isOwnerSetupMode) && (
                 <div>
                   <label htmlFor="auth-fullname" className="block text-xs font-semibold text-[#172A46] mb-1">
-                    Nama Lengkap
+                    Nama Lengkap {isOwnerSetupMode ? '(Opsional)' : ''}
                   </label>
                   <div className="relative">
                     <User className="absolute left-3 top-2.5 h-4 w-4 text-[#475569]" />
@@ -390,9 +461,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="text"
                       value={fullName}
                       onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Contoh: Ibu Sari Kusuma, S.Pd."
+                      placeholder={
+                        isOwnerSetupMode ? 'Contoh: Andrian (Pemilik)' : 'Contoh: Ibu Sari Kusuma, S.Pd.'
+                      }
                       className="w-full rounded-xl border border-[#CBD5E1] py-2 pl-9 pr-3 text-sm focus:border-[#172A46] focus:outline-none"
-                      required
+                      required={!isOwnerSetupMode}
                     />
                   </div>
                 </div>
@@ -427,7 +500,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type={showPassword ? 'text' : 'password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimal 6 karakter"
+                    placeholder={isOwnerSetupMode ? 'Minimal 8 karakter' : 'Minimal 6 karakter'}
                     className="w-full rounded-xl border border-[#CBD5E1] py-2 pl-9 pr-10 text-sm focus:border-[#172A46] focus:outline-none"
                     required
                   />
@@ -482,33 +555,48 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={loading}
-            className={`w-full rounded-xl py-3 text-sm font-extrabold text-white disabled:opacity-60 transition-colors shadow-xs ${
-              isStudentMode
-                ? 'bg-[#C2410C] hover:bg-[#9A3412]'
-                : 'bg-[#172A46] hover:bg-[#0F1D33]'
-            }`}
-          >
-            {loading
-              ? 'Memproses...'
-              : isStudentMode
-                ? mode === 'login'
-                  ? 'Masuk Sekarang'
-                  : 'Daftar Sekarang'
-                : mode === 'login'
-                  ? 'Masuk Sekarang'
-                  : 'Buat Akun'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={loading}
+              className={`flex-1 rounded-xl py-3 text-sm font-extrabold text-white disabled:opacity-60 transition-colors shadow-xs ${
+                isStudentMode
+                  ? 'bg-[#C2410C] hover:bg-[#9A3412]'
+                  : 'bg-[#172A46] hover:bg-[#0F1D33]'
+              }`}
+            >
+              {loading
+                ? 'Memproses...'
+                : isOwnerSetupMode
+                  ? 'Aktifkan Akun Pemilik'
+                  : isStudentMode
+                    ? mode === 'login'
+                      ? 'Masuk Sekarang'
+                      : 'Daftar Sekarang'
+                    : mode === 'login'
+                      ? 'Masuk Sekarang'
+                      : 'Buat Akun'}
+            </button>
+            <button
+              type="button"
+              onClick={clearFormFields}
+              disabled={loading}
+              aria-label="Hapus isian formulir"
+              title="Hapus isian formulir"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-3 text-xs font-bold text-[#475569] hover:border-[#FCA5A5] hover:bg-[#FEF2F2] hover:text-[#B91C1C] transition-colors shrink-0"
+            >
+              <Trash2 className="h-4 w-4" />
+              Hapus Isian
+            </button>
+          </div>
         </form>
 
-        {/* Quick Demo Account Autofill */}
+        {/* Quick Demo Account Autofill (Admin intentionally omitted for owner-only security) */}
         <div className="mt-5 border-t border-[#D4DCE8] pt-4">
           <div className="text-[11px] font-semibold text-[#475569] mb-2">
             Isi Cepat Akun Uji Coba:
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => fillDemo('student')}
@@ -522,13 +610,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               className="rounded-lg border border-[#CBD5E1] bg-[#EEF2F7] py-1.5 text-xs font-bold text-[#172A46] hover:bg-[#E2E8F0]"
             >
               Demo Guru
-            </button>
-            <button
-              type="button"
-              onClick={() => fillDemo('super_admin')}
-              className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] py-1.5 text-xs font-bold text-[#475569] hover:bg-[#EEF2F7]"
-            >
-              Demo Admin
             </button>
           </div>
         </div>

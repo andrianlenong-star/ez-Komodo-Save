@@ -97,6 +97,7 @@ async function apiFetch<T>(
     const isAuthCredentialRoute =
       url.includes('/api/auth/login') ||
       url.includes('/api/auth/register') ||
+      url.includes('/api/auth/owner-setup') ||
       url.includes('/api/auth/student-login') ||
       url.includes('/api/auth/student-register');
     if (res.status === 401 && memoryToken && !isAuthCredentialRoute) {
@@ -109,6 +110,20 @@ async function apiFetch<T>(
 }
 
 export const api = {
+  // Owner Admin first-run status & setup
+  getOwnerStatus: () =>
+    apiFetch<{ needsSetup: boolean }>('/api/auth/owner-status', {}, 'Status Akun Pemilik'),
+
+  ownerSetup: (payload: { email: string; password: string; fullName?: string }) =>
+    apiFetch<{ token: string; user: UserProfile }>(
+      '/api/auth/owner-setup',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      'Aktivasi Akun Pemilik',
+    ),
+
   // Auth (Teacher & Admin)
   login: (email: string, password: string) =>
     apiFetch<{ token: string; user: UserProfile }>(
@@ -376,6 +391,28 @@ export const api = {
       'Hapus Siswa dari Kelas',
     ),
 
+  deleteTeacherStudent: (studentId: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/teacher/students/${encodeURIComponent(studentId)}`,
+      { method: 'DELETE' },
+      'Hapus Akun Siswa',
+    ),
+
+  // Leaderboard management (Owner only)
+  deleteLeaderboardEntry: (studentId: string) =>
+    apiFetch<{ ok: boolean; deleted: number }>(
+      `/api/leaderboard/${encodeURIComponent(studentId)}`,
+      { method: 'DELETE' },
+      'Hapus Skor Papan Skor',
+    ),
+
+  clearLeaderboard: () =>
+    apiFetch<{ ok: boolean; deleted: number }>(
+      '/api/leaderboard',
+      { method: 'DELETE' },
+      'Kosongkan Papan Skor',
+    ),
+
   // Question Studio
   getQuestions: (filters?: {
     subjectId?: string;
@@ -585,7 +622,7 @@ export const api = {
   // Super Admin
   getAdminOverview: () =>
     apiFetch<{
-      users: Array<UserProfile & { isActive: boolean }>;
+      users: Array<UserProfile & { isActive: boolean; isOwner?: boolean }>;
       subjects: SubjectItem[];
       settings: AppSettings;
       auditLogs: AuditLogItem[];
@@ -616,6 +653,13 @@ export const api = {
         body: JSON.stringify(payload),
       },
       'Ubah Status Akun',
+    ),
+
+  adminDeleteUser: (id: string) =>
+    apiFetch<{ ok: boolean }>(
+      `/api/admin/users/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+      'Hapus Akun Pengguna',
     ),
 
   adminCreateSubject: (payload: {

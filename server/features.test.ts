@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test, { after, before } from 'node:test';
-import vercelHandler from '../api/index.js';
 import type { GameMode } from '../src/types/index.js';
 
 let server: http.Server;
 let baseUrl = '';
+const tmpDbPath = path.join(os.tmpdir(), 'eduzone-data', 'eduzone.db');
 
 async function requestJson<T>(
-  path: string,
+  reqPath: string,
   options: RequestInit & { token?: string } = {},
 ): Promise<{ status: number; data: T }> {
   const headers: Record<string, string> = {
@@ -18,7 +21,7 @@ async function requestJson<T>(
   if (options.token) {
     headers.Authorization = `Bearer ${options.token}`;
   }
-  const res = await fetch(`${baseUrl}${path}`, {
+  const res = await fetch(`${baseUrl}${reqPath}`, {
     ...options,
     headers,
   });
@@ -27,6 +30,16 @@ async function requestJson<T>(
 }
 
 before(async () => {
+  process.env.VERCEL = '1';
+  // Ensure fresh isolated test database on each run
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.unlinkSync(`${tmpDbPath}${suffix}`);
+    } catch {
+      // ignore missing file
+    }
+  }
+  const { default: vercelHandler } = await import('../api/index.js');
   server = http.createServer(vercelHandler);
   await new Promise<void>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
@@ -128,21 +141,93 @@ test('Full 16-feature end-to-end verification against Vercel Express handler', a
   assert.equal(loginTeacher.data.user.role, 'teacher');
   const teacherToken = loginTeacher.data.token;
 
-  // 5. Admin login + overview
-  const loginAdmin = await requestJson<{ token: string; user: { id: string; role: string } }>(
+  // 5. Owner-only Admin setup, login, revocation of legacy admin, and dual Teacher+Admin access
+  const legacyAdminLogin = await requestJson<{ error: string }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'admin@eduzone.id', password: 'AdminKomodo2026!' }),
+  });
+  assert.equal(legacyAdminLogin.status, 401);
+
+  const teacherDeniedAdmin = await requestJson<{ error: string }>('/api/admin/overview', {
+    token: teacherToken,
+  });
+  assert.equal(teacherDeniedAdmin.status, 403);
+
+  const ownerStatusBefore = await requestJson<{ needsSetup: boolean }>('/api/auth/owner-status');
+  assert.equal(ownerStatusBefore.status, 200);
+  assert.equal(ownerStatusBefore.data.needsSetup, true);
+
+  const nonOwnerClaim = await requestJson<{ error: string }>('/api/auth/owner-setup', {
+    method: 'POST',
+    body: JSON.stringify({ email: 'penyusup@example.com', password: 'PasswordKuat123!' }),
+  });
+  assert.equal(nonOwnerClaim.status, 403);
+
+  const ownerEmail = (process.env.OWNER_ADMIN_EMAIL || 'andrian.lenong@gmail.com').trim().toLowerCase();
+  const ownerPass = `OwnerTestPass!${suffix}`;
+  const ownerSetup = await requestJson<{ token: string; user: { id: string; role: string; email: string } }>(
+    '/api/auth/owner-setup',
+    {
+      method: 'POST',
+      body: JSON.stringify({ email: ownerEmail, password: ownerPass }),
+    },
+  );
+  assert.equal(ownerSetup.status, 200);
+  assert.equal(ownerSetup.data.user.role, 'super_admin');
+  assert.equal(ownerSetup.data.user.email, ownerEmail);
+
+  const secondClaim = await requestJson<{ error: string }>('/api/auth/owner-setup', {
+    method: 'POST',
+    body: JSON.stringify({ email: ownerEmail, password: 'OtherPassword123!' }),
+  });
+  assert.equal(secondClaim.status, 409);
+
+  const ownerLogin = await requestJson<{ token: string; user: { id: string; role: string } }>(
     '/api/auth/login',
     {
       method: 'POST',
-      body: JSON.stringify({ email: 'admin@eduzone.id', password: 'AdminKomodo2026!' }),
+      body: JSON.stringify({ email: ownerEmail, password: ownerPass }),
     },
   );
-  assert.equal(loginAdmin.status, 200);
-  assert.equal(loginAdmin.data.user.role, 'super_admin');
-  const adminOverview = await requestJson<{ users: unknown[]; subjects: unknown[] }>('/api/admin/overview', {
-    token: loginAdmin.data.token,
+  assert.equal(ownerLogin.status, 200);
+  assert.equal(ownerLogin.data.user.role, 'super_admin');
+  const ownerToken = ownerLogin.data.token;
+
+  const adminOverview = await requestJson<{
+    users: Array<{ id: string; email: string; isOwner?: boolean }>;
+    subjects: unknown[];
+  }>('/api/admin/overview', {
+    token: ownerToken,
   });
   assert.equal(adminOverview.status, 200);
   assert.ok(adminOverview.data.users.length > 0);
+  const ownerRow = adminOverview.data.users.find((u) => u.email === ownerEmail);
+  assert.ok(ownerRow?.isOwner, 'Owner row must be marked isOwner');
+
+  // Owner also has full Teacher access
+  const ownerClasses = await requestJson<{ classes: unknown[] }>('/api/classes', {
+    token: ownerToken,
+  });
+  assert.equal(ownerClasses.status, 200);
+
+  // Non-owner super_admin promotion is forbidden; owner deletion is forbidden
+  const badPromote = await requestJson<{ error: string }>('/api/admin/users', {
+    method: 'POST',
+    token: ownerToken,
+    body: JSON.stringify({
+      email: `fakeadmin${suffix}@eduzone.id`,
+      fullName: 'Fake Admin',
+      password: 'Password123!',
+      role: 'super_admin',
+    }),
+  });
+  assert.equal(badPromote.status, 403);
+
+  const badDeleteOwner = await requestJson<{ error: string }>(`/api/admin/users/${ownerRow.id}`, {
+    method: 'DELETE',
+    token: ownerToken,
+  });
+  assert.equal(badDeleteOwner.status, 400);
 
   // 6. Student dashboard (before & after playing)
   const stuDashBefore = await requestJson<{ history: unknown[]; achievements: unknown[]; availableGames: unknown[] }>(
@@ -367,4 +452,66 @@ test('Full 16-feature end-to-end verification against Vercel Express handler', a
     token: teacherToken,
   });
   assert.equal(delGame.status, 200);
+
+  // 17. Delete leaderboard entries (owner-only), student account, and teacher account
+  const teacherDeniedLbDel = await requestJson<{ error: string }>(
+    `/api/leaderboard/${regStudent.data.user.id}`,
+    { method: 'DELETE', token: teacherToken },
+  );
+  assert.equal(teacherDeniedLbDel.status, 403);
+
+  const delScoreRes = await requestJson<{ ok: boolean }>(
+    `/api/leaderboard/${regStudent.data.user.id}`,
+    { method: 'DELETE', token: ownerToken },
+  );
+  assert.equal(delScoreRes.status, 200);
+
+  const catalogAfterSingleDel = await requestJson<{
+    leaderboard: Array<{ userId: string }>;
+  }>('/api/public/catalog');
+  assert.equal(
+    catalogAfterSingleDel.data.leaderboard.some((e) => e.userId === regStudent.data.user.id),
+    false,
+  );
+
+  // Delete student account as teacher
+  const delStudentRes = await requestJson<{ ok: boolean }>(
+    `/api/teacher/students/${regStudent.data.user.id}`,
+    { method: 'DELETE', token: teacherToken },
+  );
+  assert.equal(delStudentRes.status, 200);
+
+  // Clear entire leaderboard as owner
+  const clearLbRes = await requestJson<{ ok: boolean }>('/api/leaderboard', {
+    method: 'DELETE',
+    token: ownerToken,
+  });
+  assert.equal(clearLbRes.status, 200);
+  const catalogEmptyLb = await requestJson<{ leaderboard: unknown[] }>('/api/public/catalog');
+  assert.equal(catalogEmptyLb.data.leaderboard.length, 0);
+
+  // Create and delete a temporary teacher account as owner
+  const tempTeacherEmail = `gurutemp${suffix}@eduzone.id`;
+  const createTempTeacher = await requestJson<{ ok: boolean }>('/api/admin/users', {
+    method: 'POST',
+    token: ownerToken,
+    body: JSON.stringify({
+      email: tempTeacherEmail,
+      fullName: `Guru Sementara ${suffix}`,
+      password: 'Password123!',
+      role: 'teacher',
+    }),
+  });
+  assert.equal(createTempTeacher.status, 201);
+  const ov2 = await requestJson<{ users: Array<{ id: string; email: string }> }>(
+    '/api/admin/overview',
+    { token: ownerToken },
+  );
+  const tempTeacher = ov2.data.users.find((u) => u.email === tempTeacherEmail);
+  assert.ok(tempTeacher);
+  const delTempTeacher = await requestJson<{ ok: boolean }>(`/api/admin/users/${tempTeacher.id}`, {
+    method: 'DELETE',
+    token: ownerToken,
+  });
+  assert.equal(delTempTeacher.status, 200);
 });

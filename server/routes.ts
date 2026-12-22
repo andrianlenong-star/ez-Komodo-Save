@@ -1,7 +1,11 @@
 import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import {
+  createRequireOwnerAdmin,
+  getAdminDefaultPasscode,
+  getOwnerEmail,
   hashPassword,
+  isOwnerEmail,
   optionalAuth,
   requireAuth,
   requireRole,
@@ -9,7 +13,7 @@ import {
   verifyPassword,
   type AuthenticatedRequest,
 } from './auth.js';
-import { db, writeAuditLog } from './db.js';
+import { db, OWNER_UNCLAIMED_HASH, writeAuditLog } from './db.js';
 import { generateEducationalQuestionsWithGemini } from './gemini.js';
 import { createLiveRoom, getLiveRoomState } from './realtime.js';
 import { SlidingWindowRateLimiter } from './rateLimiter.js';
@@ -123,13 +127,130 @@ function mapGameRow(r: Record<string, unknown>) {
 }
 
 export function registerRoutes(app: Express) {
+  const requireOwnerAdmin = createRequireOwnerAdmin((id: string) => {
+    return db
+      .prepare('SELECT id, email, role, is_active FROM profiles WHERE id = ?')
+      .get(id) as { id: string; email: string; role: string; is_active: number } | undefined;
+  });
+
   // ==================== HEALTH ====================
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, service: 'EduZone Komodo Word Rescue' });
   });
 
+  // ==================== OWNER ADMIN FIRST-RUN STATUS & CLAIM ====================
+  app.get('/api/auth/owner-status', (_req: Request, res: Response) => {
+    const envPass = getAdminDefaultPasscode();
+    if (envPass) {
+      res.json({ needsSetup: false });
+      return;
+    }
+    const owner = db
+      .prepare('SELECT password_hash FROM profiles WHERE lower(email) = lower(?) LIMIT 1')
+      .get(getOwnerEmail()) as { password_hash: string } | undefined;
+    res.json({
+      needsSetup: !owner || owner.password_hash === OWNER_UNCLAIMED_HASH,
+    });
+  });
+
+  app.post('/api/auth/owner-setup', (req: Request, res: Response) => {
+    const clientIp = getClientIp(req);
+    if (!authIpBurstLimiter.consume(`ip:${clientIp}`).allowed) {
+      res.status(429).json({
+        error: 'Terlalu banyak permintaan. Silakan tunggu sebentar dan coba lagi.',
+      });
+      return;
+    }
+
+    if (getAdminDefaultPasscode()) {
+      res.status(409).json({
+        error: 'Kata sandi pemilik sudah diatur melalui konfigurasi server.',
+      });
+      return;
+    }
+
+    const { email, password, fullName } = req.body ?? {};
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    const rawPassword = String(password || '');
+
+    if (!normalizedEmail || !rawPassword) {
+      res.status(400).json({ error: 'Email pemilik dan kata sandi baru wajib diisi.' });
+      return;
+    }
+    if (!isOwnerEmail(normalizedEmail)) {
+      res.status(403).json({
+        error: 'Email ini bukan email pemilik aplikasi yang terdaftar.',
+      });
+      return;
+    }
+    if (rawPassword.length < 8) {
+      res.status(400).json({ error: 'Kata sandi pemilik minimal 8 karakter.' });
+      return;
+    }
+
+    const owner = db
+      .prepare('SELECT * FROM profiles WHERE lower(email) = lower(?) LIMIT 1')
+      .get(getOwnerEmail()) as Record<string, unknown> | undefined;
+
+    if (owner && String(owner.password_hash) !== OWNER_UNCLAIMED_HASH) {
+      res.status(409).json({
+        error: 'Akun pemilik sudah diaktifkan sebelumnya. Silakan langsung masuk.',
+      });
+      return;
+    }
+
+    const cleanFull = cleanDisplayText(fullName) || 'Pemilik EduZone';
+    const cleanDisplay = cleanDisplayText(cleanFull.split(' ')[0]) || 'Pemilik';
+    const hashed = hashPassword(rawPassword);
+
+    let ownerId = 'usr-owner';
+    if (owner) {
+      ownerId = String(owner.id);
+      const result = db
+        .prepare(
+          `UPDATE profiles
+           SET password_hash = ?, full_name = ?, display_name = ?, role = 'super_admin', is_active = 1
+           WHERE id = ? AND password_hash = ?`,
+        )
+        .run(hashed, cleanFull, cleanDisplay, ownerId, OWNER_UNCLAIMED_HASH);
+      if (result.changes === 0) {
+        res.status(409).json({
+          error: 'Akun pemilik sudah diaktifkan sebelumnya. Silakan langsung masuk.',
+        });
+        return;
+      }
+    } else {
+      db.prepare(
+        `INSERT INTO profiles (id, email, password_hash, full_name, display_name, role, is_active)
+         VALUES (?, ?, ?, ?, ?, 'super_admin', 1)`,
+      ).run(ownerId, getOwnerEmail(), hashed, cleanFull, cleanDisplay);
+    }
+
+    writeAuditLog(
+      ownerId,
+      cleanFull,
+      'super_admin',
+      'OWNER_SETUP_COMPLETE',
+      'profile',
+      ownerId,
+      'Akun pemilik aplikasi berhasil diaktifkan dengan kata sandi baru.',
+    );
+
+    const updatedOwner = db.prepare('SELECT * FROM profiles WHERE id = ?').get(ownerId) as Record<string, unknown>;
+    const token = signAuthToken({
+      userId: ownerId,
+      role: 'super_admin',
+      displayName: String(updatedOwner.display_name),
+    });
+
+    res.status(200).json({
+      token,
+      user: mapUserProfile(updatedOwner),
+    });
+  });
+
   // ==================== AUTHENTICATION ====================
-  // Teacher & Admin Email + Password Login (unchanged behavior + rate limiting)
+  // Teacher & Admin Email + Password Login (with owner passcode override + strict owner super_admin gate)
   app.post('/api/auth/login', (req: Request, res: Response) => {
     const clientIp = getClientIp(req);
     if (!authIpBurstLimiter.consume(`ip:${clientIp}`).allowed) {
@@ -158,14 +279,44 @@ export function registerRoutes(app: Express) {
       .prepare('SELECT * FROM profiles WHERE lower(email) = lower(?) AND is_active = 1')
       .get(normalizedEmail) as Record<string, unknown> | undefined;
 
-    if (!user || !verifyPassword(String(password), String(user.password_hash))) {
+    if (!user) {
+      failedLoginLimiter.consume(failKey);
+      res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
+      return;
+    }
+
+    const storedRole = String(user.role) as UserRole;
+    if (storedRole === 'super_admin' && !isOwnerEmail(user.email)) {
+      failedLoginLimiter.consume(failKey);
+      res.status(403).json({ error: 'Fitur Admin hanya dapat diakses oleh pemilik aplikasi.' });
+      return;
+    }
+
+    const rawPassword = String(password);
+    const envAdminPass = getAdminDefaultPasscode();
+    let passwordOk = false;
+
+    if (isOwnerEmail(user.email) && envAdminPass) {
+      const a = Buffer.from(rawPassword);
+      const b = Buffer.from(envAdminPass);
+      passwordOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+    } else if (String(user.password_hash) === OWNER_UNCLAIMED_HASH) {
+      res.status(403).json({
+        error: 'Akun pemilik belum diaktifkan. Silakan atur kata sandi pemilik terlebih dahulu.',
+      });
+      return;
+    } else {
+      passwordOk = verifyPassword(rawPassword, String(user.password_hash));
+    }
+
+    if (!passwordOk) {
       failedLoginLimiter.consume(failKey);
       res.status(401).json({ error: 'Email atau kata sandi tidak sesuai.' });
       return;
     }
 
     failedLoginLimiter.reset(failKey);
-    const role = String(user.role) as UserRole;
+    const role = storedRole;
     const token = signAuthToken({
       userId: String(user.id),
       role,
@@ -1292,6 +1443,102 @@ export function registerRoutes(app: Express) {
     },
   );
 
+  // Delete a student account (teachers can delete students in their classes or unassigned; owner can delete any student)
+  app.delete(
+    '/api/teacher/students/:studentId',
+    requireAuth,
+    requireRole('teacher', 'super_admin'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const studentId = String(req.params.studentId);
+      const student = db
+        .prepare("SELECT id, full_name, role FROM profiles WHERE id = ? AND role = 'student'")
+        .get(studentId) as { id: string; full_name: string; role: string } | undefined;
+
+      if (!student) {
+        res.status(404).json({ error: 'Akun siswa tidak ditemukan.' });
+        return;
+      }
+
+      if (req.user!.role !== 'super_admin') {
+        const membership = db
+          .prepare(
+            `SELECT c.teacher_id FROM class_members cm
+             JOIN classes c ON c.id = cm.class_id
+             WHERE cm.student_id = ?`,
+          )
+          .all(studentId) as Array<{ teacher_id: string }>;
+
+        const canDelete =
+          membership.length === 0 || membership.some((m) => m.teacher_id === req.user!.userId);
+        if (!canDelete) {
+          res.status(403).json({ error: 'Anda tidak berhak menghapus akun siswa dari kelas guru lain.' });
+          return;
+        }
+      }
+
+      db.prepare("DELETE FROM profiles WHERE id = ? AND role = 'student'").run(studentId);
+      writeAuditLog(
+        req.user!.userId,
+        req.user!.displayName,
+        req.user!.role,
+        'DELETE_STUDENT_ACCOUNT',
+        'profile',
+        studentId,
+        `Menghapus akun siswa ${student.full_name} beserta riwayat skornya.`,
+      );
+      res.json({ ok: true });
+    },
+  );
+
+  // ==================== LEADERBOARD MANAGEMENT (OWNER ONLY) ====================
+  app.delete(
+    '/api/leaderboard/:studentId',
+    requireAuth,
+    requireOwnerAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const studentId = String(req.params.studentId);
+      const student = db
+        .prepare('SELECT id, display_name FROM profiles WHERE id = ?')
+        .get(studentId) as { id: string; display_name: string } | undefined;
+
+      const result = db.prepare('DELETE FROM student_scores WHERE student_id = ?').run(studentId);
+      if (result.changes === 0) {
+        res.status(404).json({ error: 'Data skor tidak ditemukan di papan skor.' });
+        return;
+      }
+
+      writeAuditLog(
+        req.user!.userId,
+        req.user!.displayName,
+        req.user!.role,
+        'DELETE_LEADERBOARD_ENTRY',
+        'student_scores',
+        studentId,
+        `Menghapus ${result.changes} catatan skor milik ${student?.display_name ?? studentId} dari papan skor.`,
+      );
+      res.json({ ok: true, deleted: result.changes });
+    },
+  );
+
+  app.delete(
+    '/api/leaderboard',
+    requireAuth,
+    requireOwnerAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const result = db.prepare('DELETE FROM student_scores').run();
+      writeAuditLog(
+        req.user!.userId,
+        req.user!.displayName,
+        req.user!.role,
+        'CLEAR_LEADERBOARD',
+        'student_scores',
+        'all',
+        `Menghapus seluruh (${result.changes}) catatan skor dari papan skor.`,
+      );
+      res.json({ ok: true, deleted: result.changes });
+    },
+  );
+
   // ==================== QUESTION STUDIO & QUESTION BANK ====================
   app.get(
     '/api/questions',
@@ -2047,11 +2294,11 @@ export function registerRoutes(app: Express) {
     },
   );
 
-  // ==================== SUPER ADMIN ====================
+  // ==================== SUPER ADMIN (OWNER ONLY) ====================
   app.get(
     '/api/admin/overview',
     requireAuth,
-    requireRole('super_admin'),
+    requireOwnerAdmin,
     (_req: AuthenticatedRequest, res: Response) => {
       const users = db
         .prepare(
@@ -2075,6 +2322,7 @@ export function registerRoutes(app: Express) {
           gradeLevel: u.grade_level ? Number(u.grade_level) : undefined,
           schoolName: u.school_name ? String(u.school_name) : undefined,
           isActive: Boolean(u.is_active),
+          isOwner: isOwnerEmail(u.email),
           createdAt: String(u.created_at),
         })),
         subjects: subjects.map((s: Record<string, unknown>) => ({
@@ -2113,15 +2361,36 @@ export function registerRoutes(app: Express) {
   app.post(
     '/api/admin/users',
     requireAuth,
-    requireRole('super_admin'),
+    requireOwnerAdmin,
     (req: AuthenticatedRequest, res: Response) => {
       const { email, password, fullName, displayName, role, gradeLevel, schoolName } = req.body ?? {};
       if (!email || !password || !fullName) {
         res.status(400).json({ error: 'Data akun belum lengkap.' });
         return;
       }
+      if (role === 'super_admin' && !isOwnerEmail(email)) {
+        res.status(403).json({
+          error: 'Akses Super Admin hanya diperuntukkan bagi email pemilik aplikasi.',
+        });
+        return;
+      }
+      if (String(password).length < 6) {
+        res.status(400).json({ error: 'Kata sandi minimal 6 karakter.' });
+        return;
+      }
+      const existing = db
+        .prepare('SELECT id FROM profiles WHERE lower(email) = lower(?)')
+        .get(String(email).trim());
+      if (existing) {
+        res.status(409).json({ error: 'Email sudah terdaftar.' });
+        return;
+      }
       const validRole: UserRole =
-        role === 'super_admin' || role === 'teacher' ? role : 'student';
+        role === 'super_admin' && isOwnerEmail(email)
+          ? 'super_admin'
+          : role === 'teacher'
+            ? 'teacher'
+            : 'student';
       const id = `usr-${crypto.randomUUID().slice(0, 8)}`;
       const cleanFull = cleanDisplayText(fullName);
       const cleanDisplay = cleanDisplayText(displayName || cleanFull.split(' ')[0]);
@@ -2158,11 +2427,32 @@ export function registerRoutes(app: Express) {
   app.patch(
     '/api/admin/users/:id',
     requireAuth,
-    requireRole('super_admin'),
+    requireOwnerAdmin,
     (req: AuthenticatedRequest, res: Response) => {
+      const target = db
+        .prepare('SELECT id, email, role FROM profiles WHERE id = ?')
+        .get(req.params.id) as { id: string; email: string; role: string } | undefined;
+      if (!target) {
+        res.status(404).json({ error: 'Akun tidak ditemukan.' });
+        return;
+      }
+
       const { role, isActive } = req.body ?? {};
+      const nextRole = role === 'super_admin' || role === 'teacher' || role === 'student' ? role : target.role;
+
+      if (isOwnerEmail(target.email) && (nextRole !== 'super_admin' || !isActive)) {
+        res.status(400).json({ error: 'Akun pemilik aplikasi tidak dapat diturunkan perannya atau dinonaktifkan.' });
+        return;
+      }
+      if (nextRole === 'super_admin' && !isOwnerEmail(target.email)) {
+        res.status(403).json({
+          error: 'Akses Super Admin hanya diperuntukkan bagi email pemilik aplikasi.',
+        });
+        return;
+      }
+
       db.prepare('UPDATE profiles SET role = ?, is_active = ? WHERE id = ?').run(
-        role,
+        nextRole,
         isActive ? 1 : 0,
         req.params.id,
       );
@@ -2173,7 +2463,38 @@ export function registerRoutes(app: Express) {
         'ADMIN_UPDATE_USER',
         'profile',
         req.params.id,
-        `Memperbarui peran/status akun menjadi ${role} (aktif=${isActive}).`,
+        `Memperbarui peran/status akun menjadi ${nextRole} (aktif=${isActive}).`,
+      );
+      res.json({ ok: true });
+    },
+  );
+
+  app.delete(
+    '/api/admin/users/:id',
+    requireAuth,
+    requireOwnerAdmin,
+    (req: AuthenticatedRequest, res: Response) => {
+      const target = db
+        .prepare('SELECT id, email, full_name, role FROM profiles WHERE id = ?')
+        .get(req.params.id) as { id: string; email: string; full_name: string; role: string } | undefined;
+      if (!target) {
+        res.status(404).json({ error: 'Akun tidak ditemukan.' });
+        return;
+      }
+      if (isOwnerEmail(target.email)) {
+        res.status(400).json({ error: 'Akun pemilik aplikasi tidak dapat dihapus.' });
+        return;
+      }
+
+      db.prepare('DELETE FROM profiles WHERE id = ?').run(target.id);
+      writeAuditLog(
+        req.user!.userId,
+        req.user!.displayName,
+        req.user!.role,
+        'ADMIN_DELETE_USER',
+        'profile',
+        target.id,
+        `Menghapus akun ${target.full_name} (${target.role}).`,
       );
       res.json({ ok: true });
     },
@@ -2182,7 +2503,7 @@ export function registerRoutes(app: Express) {
   app.post(
     '/api/admin/subjects',
     requireAuth,
-    requireRole('super_admin'),
+    requireOwnerAdmin,
     (req: AuthenticatedRequest, res: Response) => {
       const { code, name, description, colorHex } = req.body ?? {};
       if (!code || !name) {
@@ -2209,7 +2530,7 @@ export function registerRoutes(app: Express) {
   app.patch(
     '/api/admin/settings',
     requireAuth,
-    requireRole('super_admin'),
+    requireOwnerAdmin,
     (req: AuthenticatedRequest, res: Response) => {
       const b = req.body ?? {};
       db.prepare(

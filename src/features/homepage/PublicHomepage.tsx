@@ -7,6 +7,7 @@ import {
   GraduationCap,
   Layers,
   Sparkles,
+  Trash2,
   Trophy,
   Users,
   X,
@@ -21,6 +22,13 @@ import type {
 } from '../../types/index';
 import { KomodoStage3D } from '../game/komodo3d/KomodoStage3D';
 
+export type HomepageFeatureKey =
+  | 'quick_play'
+  | 'custom_questions'
+  | 'live_class'
+  | 'progress'
+  | 'ai_generator';
+
 interface PublicHomepageProps {
   subjects: SubjectItem[];
   games: GameConfig[];
@@ -29,8 +37,11 @@ interface PublicHomepageProps {
   currentUser: UserProfile | null;
   onStartQuickPlay: (mode?: GameMode, subjectId?: string) => void;
   onPlayGameById: (gameId: string) => void;
+  onOpenFeature: (feature: HomepageFeatureKey) => void;
   onOpenAuth: (roleTab: 'teacher' | 'student' | 'super_admin') => void;
   onGoDashboard: () => void;
+  onDeleteLeaderboardEntry?: (userId: string) => Promise<void>;
+  onClearLeaderboard?: () => Promise<void>;
 }
 
 const DEMO_WORD = 'KOMODO';
@@ -57,12 +68,18 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
   currentUser,
   onStartQuickPlay,
   onPlayGameById,
+  onOpenFeature,
   onOpenAuth,
   onGoDashboard,
+  onDeleteLeaderboardEntry,
+  onClearLeaderboard,
 }) => {
   const [demoGuessed, setDemoGuessed] = useState<string[]>(['K', 'O']);
   const [demoEmotion, setDemoEmotion] = useState<KomodoEmotion>('idle');
   const [infoModal, setInfoModal] = useState<'about' | 'contact' | 'privacy' | 'terms' | null>(null);
+  const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
+  const [confirmClearBoard, setConfirmClearBoard] = useState(false);
+  const isOwnerAdmin = currentUser?.role === 'super_admin';
 
   const handleDemoLetter = (letter: string) => {
     if (demoGuessed.includes(letter)) return;
@@ -383,18 +400,61 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
             Fitur Lengkap untuk Guru & Siswa
           </h2>
           <div className="mt-7 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-5">
-            {[
-              { icon: Gamepad2, title: 'Tebak Kata Interaktif', desc: '10 mode permainan kata, frasa, gambar, sinonim, dan antonim.' },
-              { icon: BookOpen, title: 'Soal Kustom Guru', desc: 'Buat soal manual atau impor massal lewat CSV dengan templat.' },
-              { icon: Users, title: 'Kompetisi Kelas Live', desc: 'Guru pimpin permainan serentak dengan PIN kelas real-time.' },
-              { icon: Trophy, title: 'Pelacakan Progres', desc: 'Rekap akurasi huruf, lencana pencapaian, dan ekspor laporan.' },
-              { icon: Sparkles, title: 'Generator Soal AI', desc: 'Asisten AI Kurikulum Merdeka untuk membuat draf soal instan.' },
-            ].map((feat, idx) => (
-              <div key={idx} className="rounded-2xl border border-[#D4DCE8] bg-[#EEF2F7] p-5">
-                <feat.icon className="h-6 w-6 text-[#C2410C]" />
-                <h3 className="mt-3 text-base font-bold text-[#172A46]">{feat.title}</h3>
-                <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">{feat.desc}</p>
-              </div>
+            {(
+              [
+                {
+                  key: 'quick_play',
+                  icon: Gamepad2,
+                  title: 'Tebak Kata Interaktif',
+                  desc: '10 mode permainan kata, frasa, gambar, sinonim, dan antonim.',
+                  action: 'Mulai Main',
+                },
+                {
+                  key: 'custom_questions',
+                  icon: BookOpen,
+                  title: 'Soal Kustom Guru',
+                  desc: 'Buat soal manual atau impor massal lewat CSV dengan templat.',
+                  action: 'Buka Studio Soal',
+                },
+                {
+                  key: 'live_class',
+                  icon: Users,
+                  title: 'Kompetisi Kelas Live',
+                  desc: 'Guru pimpin permainan serentak dengan PIN kelas real-time.',
+                  action: 'Buka Kelas Live',
+                },
+                {
+                  key: 'progress',
+                  icon: Trophy,
+                  title: 'Pelacakan Progres',
+                  desc: 'Rekap akurasi huruf, lencana pencapaian, dan ekspor laporan.',
+                  action: 'Lihat Laporan',
+                },
+                {
+                  key: 'ai_generator',
+                  icon: Sparkles,
+                  title: 'Generator Soal AI',
+                  desc: 'Asisten AI Kurikulum Merdeka untuk membuat draf soal instan.',
+                  action: 'Buat Soal AI',
+                },
+              ] as const
+            ).map((feat) => (
+              <button
+                key={feat.key}
+                type="button"
+                onClick={() => onOpenFeature(feat.key)}
+                className="group flex h-full flex-col justify-between text-left rounded-2xl border border-[#D4DCE8] bg-[#EEF2F7] p-5 hover:border-[#172A46] hover:bg-white hover:shadow-sm transition-all cursor-pointer"
+              >
+                <div>
+                  <feat.icon className="h-6 w-6 text-[#C2410C]" />
+                  <h3 className="mt-3 text-base font-bold text-[#172A46]">{feat.title}</h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">{feat.desc}</p>
+                </div>
+                <span className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-[#172A46] group-hover:text-[#C2410C] transition-colors">
+                  {feat.action}
+                  <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" />
+                </span>
+              </button>
             ))}
           </div>
 
@@ -433,13 +493,50 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                 Menampilkan nama panggilan untuk menjaga privasi data siswa sekolah dasar.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenAuth('student')}
-              className="rounded-xl border border-[#CBD5E1] bg-[#EEF2F7] px-4 py-2 text-xs font-bold text-[#172A46] hover:bg-[#E2E8F0] transition-colors"
-            >
-              Masuk untuk Simpan Skor
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {isOwnerAdmin && onClearLeaderboard && leaderboard.length > 0 && (
+                confirmClearBoard ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-3 py-1.5 text-xs font-bold text-[#B91C1C]">
+                    <span>Hapus semua?</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onClearLeaderboard();
+                        setConfirmClearBoard(false);
+                      }}
+                      className="rounded-lg bg-[#B91C1C] px-2.5 py-1 text-white hover:bg-[#991B1B]"
+                    >
+                      Ya
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearBoard(false)}
+                      className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-[#475569] hover:bg-[#EEF2F7]"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearBoard(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2 text-xs font-bold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Hapus Semua
+                  </button>
+                )
+              )}
+              {!currentUser && (
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth('student')}
+                  className="rounded-xl border border-[#CBD5E1] bg-[#EEF2F7] px-4 py-2 text-xs font-bold text-[#172A46] hover:bg-[#E2E8F0] transition-colors"
+                >
+                  Masuk untuk Simpan Skor
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="mt-5 overflow-x-auto">
@@ -450,27 +547,76 @@ export const PublicHomepage: React.FC<PublicHomepageProps> = ({
                   <th className="py-2.5 pr-4">Nama Panggilan</th>
                   <th className="py-2.5 pr-4">Kelas</th>
                   <th className="py-2.5 pr-4 text-right">Akurasi</th>
-                  <th className="py-2.5 text-right">Total Poin</th>
+                  <th className={`py-2.5 ${isOwnerAdmin ? 'pr-4' : ''} text-right`}>Total Poin</th>
+                  {isOwnerAdmin && onDeleteLeaderboardEntry && (
+                    <th className="py-2.5 text-right">Aksi</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {leaderboard.slice(0, 8).map((entry) => (
-                  <tr key={entry.userId}>
-                    <td className="py-3 pr-4 font-mono font-bold tabular-nums text-[#C2410C]">
-                      #{entry.rank}
-                    </td>
-                    <td className="py-3 pr-4 font-semibold text-[#0F172A]">
-                      {entry.displayName}
-                    </td>
-                    <td className="py-3 pr-4 text-[#475569]">{entry.className}</td>
-                    <td className="py-3 pr-4 text-right font-mono tabular-nums text-[#475569]">
-                      {entry.accuracy}%
-                    </td>
-                    <td className="py-3 text-right font-mono font-bold tabular-nums text-[#172A46]">
-                      {entry.totalPoints}
+                {leaderboard.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={isOwnerAdmin && onDeleteLeaderboardEntry ? 6 : 5}
+                      className="py-6 text-center text-sm text-[#64748B]"
+                    >
+                      Belum ada skor tercatat di papan skor.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  leaderboard.slice(0, 8).map((entry) => (
+                    <tr key={entry.userId}>
+                      <td className="py-3 pr-4 font-mono font-bold tabular-nums text-[#C2410C]">
+                        #{entry.rank}
+                      </td>
+                      <td className="py-3 pr-4 font-semibold text-[#0F172A]">
+                        {entry.displayName}
+                      </td>
+                      <td className="py-3 pr-4 text-[#475569]">{entry.className}</td>
+                      <td className="py-3 pr-4 text-right font-mono tabular-nums text-[#475569]">
+                        {entry.accuracy}%
+                      </td>
+                      <td className={`py-3 ${isOwnerAdmin ? 'pr-4' : ''} text-right font-mono font-bold tabular-nums text-[#172A46]`}>
+                        {entry.totalPoints}
+                      </td>
+                      {isOwnerAdmin && onDeleteLeaderboardEntry && (
+                        <td className="py-3 text-right">
+                          {confirmDeleteUserId === entry.userId ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onDeleteLeaderboardEntry(entry.userId);
+                                  setConfirmDeleteUserId(null);
+                                }}
+                                className="rounded-lg bg-[#B91C1C] px-2.5 py-1 text-xs font-bold text-white hover:bg-[#991B1B]"
+                              >
+                                Ya
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUserId(null)}
+                                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-bold text-[#475569] hover:bg-[#EEF2F7]"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUserId(entry.userId)}
+                              aria-label={`Hapus skor ${entry.displayName}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2.5 py-1 text-xs font-bold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Hapus
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>

@@ -12,6 +12,7 @@ import {
   Plus,
   Printer,
   Radio,
+  ShieldCheck,
   Trash2,
   Upload,
   Users,
@@ -31,11 +32,23 @@ import type {
 } from '../../types/index';
 import { generateStudentImportTemplateCsv, splitCsvLine, toCsvString } from '../../utils/csvUtils';
 import { LiveClassroomHost } from '../classroom/LiveClassroomHost';
-import { QuestionStudio } from '../question-studio/QuestionStudio';
+import { QuestionStudio, type QuestionStudioTab } from '../question-studio/QuestionStudio';
+
+export type TeacherDashboardTab =
+  | 'overview'
+  | 'classes'
+  | 'students'
+  | 'games'
+  | 'studio'
+  | 'live'
+  | 'reports';
 
 interface TeacherDashboardProps {
   user: UserProfile;
   subjects: SubjectItem[];
+  initialTab?: TeacherDashboardTab;
+  initialStudioTab?: QuestionStudioTab;
+  onOpenAdminPanel?: () => void;
   onPreviewGame: (gameId: string) => void;
   onLogout: () => void;
   onBackHome: () => void;
@@ -44,13 +57,18 @@ interface TeacherDashboardProps {
 export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   user,
   subjects,
+  initialTab = 'overview',
+  initialStudioTab = 'bank',
+  onOpenAdminPanel,
   onPreviewGame,
   onLogout,
   onBackHome,
 }) => {
-  const [activeTab, setActiveTab] = useState<
-    'overview' | 'classes' | 'students' | 'games' | 'studio' | 'live' | 'reports'
-  >('overview');
+  const [activeTab, setActiveTab] = useState<TeacherDashboardTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const [classes, setClasses] = useState<ClassroomItem[]>([]);
   const [students, setStudents] = useState<Array<StudentProgressSummary & { classId: string | null }>>([]);
@@ -104,6 +122,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [newClassGrade, setNewClassGrade] = useState(5);
   const [newClassDesc, setNewClassDesc] = useState('');
   const [confirmDeleteClass, setConfirmDeleteClass] = useState<ClassroomItem | null>(null);
+  const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
 
   // Add Student Modal/Form
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -344,6 +363,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
     }
   };
 
+  const handleDeleteStudent = async (studentId: string, fullName: string) => {
+    try {
+      await api.deleteTeacherStudent(studentId);
+      setConfirmDeleteStudentId(null);
+      setNotice({ type: 'ok', msg: `Data siswa ${fullName} berhasil dihapus.` });
+      await loadAll();
+    } catch (err) {
+      setNotice({
+        type: 'err',
+        msg: err instanceof Error ? err.message : 'Gagal menghapus data siswa.',
+      });
+    }
+  };
+
   const handleExportReportCsv = () => {
     const csv = toCsvString(
       ['Nama Siswa', 'NIS', 'Kelas', 'Game Dimainkan', 'Total Poin', 'Akurasi (%)'],
@@ -382,7 +415,16 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenAdminPanel && (
+              <button
+                type="button"
+                onClick={onOpenAdminPanel}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#F59E0B]/60 bg-[#F59E0B] px-4 py-2 text-xs font-bold text-[#0F1D33] hover:bg-[#FBBF24] transition-colors"
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> Pusat Admin
+              </button>
+            )}
             <button
               type="button"
               onClick={onBackHome}
@@ -687,24 +729,61 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
                     <th className="py-2.5 pr-4 text-right">Game</th>
                     <th className="py-2.5 pr-4 text-right">Total Poin</th>
                     <th className="py-2.5 pr-4 text-right">Akurasi</th>
-                    <th className="py-2.5 text-right">Lencana</th>
+                    <th className="py-2.5 pr-4 text-right">Lencana</th>
+                    <th className="py-2.5 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F7]">
-                  {students.map((s) => (
-                    <tr key={`${s.id}-${s.className}`}>
-                      <td className="py-3 pr-4 font-semibold text-[#172A46]">{s.fullName}</td>
-                      <td className="py-3 pr-4 font-mono text-xs text-[#475569]">{s.studentIdCode}</td>
-                      <td className="py-3 pr-4 text-[#334155]">{s.className}</td>
-                      <td className="py-3 pr-4 text-xs text-[#475569]">{s.schoolName || '-'}</td>
-                      <td className="py-3 pr-4 text-right font-mono tabular-nums">{s.gamesPlayed}</td>
-                      <td className="py-3 pr-4 text-right font-mono font-bold tabular-nums text-[#C2410C]">
-                        {s.totalPoints}
+                  {students.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="py-6 text-center text-sm text-[#64748B]">
+                        Belum ada siswa yang terdaftar.
                       </td>
-                      <td className="py-3 pr-4 text-right font-mono tabular-nums">{s.averageAccuracy}%</td>
-                      <td className="py-3 text-right font-mono tabular-nums">{s.badgesCount}</td>
                     </tr>
-                  ))}
+                  ) : (
+                    students.map((s) => (
+                      <tr key={`${s.id}-${s.className}`}>
+                        <td className="py-3 pr-4 font-semibold text-[#172A46]">{s.fullName}</td>
+                        <td className="py-3 pr-4 font-mono text-xs text-[#475569]">{s.studentIdCode}</td>
+                        <td className="py-3 pr-4 text-[#334155]">{s.className}</td>
+                        <td className="py-3 pr-4 text-xs text-[#475569]">{s.schoolName || '-'}</td>
+                        <td className="py-3 pr-4 text-right font-mono tabular-nums">{s.gamesPlayed}</td>
+                        <td className="py-3 pr-4 text-right font-mono font-bold tabular-nums text-[#C2410C]">
+                          {s.totalPoints}
+                        </td>
+                        <td className="py-3 pr-4 text-right font-mono tabular-nums">{s.averageAccuracy}%</td>
+                        <td className="py-3 pr-4 text-right font-mono tabular-nums">{s.badgesCount}</td>
+                        <td className="py-3 text-right whitespace-nowrap">
+                          {confirmDeleteStudentId === s.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteStudent(s.id, s.fullName)}
+                                className="rounded-lg bg-[#B91C1C] px-2 py-1 text-[11px] font-bold text-white hover:bg-[#991B1B]"
+                              >
+                                Ya
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteStudentId(null)}
+                                className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-bold text-[#475569] hover:bg-[#EEF2F7]"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteStudentId(s.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-2 py-1 text-[11px] font-bold text-[#B91C1C] hover:bg-[#FEE2E2] transition-colors"
+                            >
+                              <Trash2 className="h-3 w-3" /> Hapus
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1061,7 +1140,11 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
         {/* QUESTION STUDIO */}
         {activeTab === 'studio' && (
-          <QuestionStudio subjects={subjects} onQuestionsChanged={loadAll} />
+          <QuestionStudio
+            subjects={subjects}
+            initialTab={initialStudioTab}
+            onQuestionsChanged={loadAll}
+          />
         )}
 
         {/* LIVE CLASSROOM */}

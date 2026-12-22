@@ -25,19 +25,27 @@ import {
   type ParsedBulkQuestion,
 } from '../../utils/csvUtils';
 
+export type QuestionStudioTab = 'bank' | 'manual' | 'bulk' | 'ai';
+
 interface QuestionStudioProps {
   subjects: SubjectItem[];
+  initialTab?: QuestionStudioTab;
   onQuestionsChanged?: () => void;
 }
 
 export const QuestionStudio: React.FC<QuestionStudioProps> = ({
   subjects,
+  initialTab = 'bank',
   onQuestionsChanged,
 }) => {
-  const [tab, setTab] = useState<'bank' | 'manual' | 'bulk' | 'ai'>('bank');
+  const [tab, setTab] = useState<QuestionStudioTab>(initialTab);
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
 
   // Filters
   const [filterSubject, setFilterSubject] = useState('');
