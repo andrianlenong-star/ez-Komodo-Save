@@ -24,13 +24,13 @@ interface KomodoStage3DProps {
 
 const EMOTION_LABELS: Record<KomodoEmotion, string> = {
   idle: 'Siap Berpetualang',
-  happy: 'Senang Sekali! Huruf Benar!',
+  happy: 'Hore! Berputar & Goyang Pinggul!',
   thinking: 'Hmm, Sedang Berpikir...',
   encouraging: 'Ayo Coba Lagi!',
-  worried: 'Kesal! Kesempatan Tinggal 1!',
+  worried: 'Awas! Kesempatan Tinggal 1!',
   angry: 'Kesal! Pilihan Huruf Salah!',
-  victory: 'Luar Biasa! Jawaban Benar!',
-  defeat: 'Yah, Kesal! Kesempatan Habis!',
+  victory: 'Menang! Berputar & Goyang Pinggul!',
+  defeat: 'Yah, Salah / Waktu Habis!',
   learning: 'Yuk Pahami Penjelasannya!',
 };
 
@@ -165,8 +165,8 @@ export const KomodoStage3D: React.FC<KomodoStage3DProps> = ({
       0.1,
       80,
     );
-    camera.position.set(0, 1.75, 4.35);
-    camera.lookAt(0, 0.95, 0);
+    camera.position.set(0, 1.85, 4.75);
+    camera.lookAt(0, 1.05, 0);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -434,7 +434,7 @@ export const KomodoStage3D: React.FC<KomodoStage3DProps> = ({
       ) : (
         <div
           key="fallback-stage"
-          className="relative z-10 flex h-full w-full flex-col items-center justify-end pb-16 px-4"
+          className="relative z-10 flex h-full w-full flex-col items-center justify-end pb-16 px-4 [perspective:700px]"
         >
           <div
             aria-hidden="true"
@@ -443,16 +443,18 @@ export const KomodoStage3D: React.FC<KomodoStage3DProps> = ({
           <img
             src={fallbackDataUrl ?? '/assets/aistudio/image_a67bda8c.png'}
             alt="Maskot Komodo EduZone"
-            className={`w-48 h-48 object-contain drop-shadow-[0_12px_18px_rgba(15,23,42,0.42)] transition-transform duration-300 ${
+            className={`w-56 h-56 object-contain drop-shadow-[0_12px_18px_rgba(15,23,42,0.42)] transition-transform duration-300 ${
               !fallbackDataUrl ? 'rounded-2xl' : ''
+            } ${
+              emotion === 'victory' || emotion === 'happy'
+                ? 'animate-komodo-celebrate'
+                : ''
             }`}
             style={{
               transform:
-                emotion === 'victory' || emotion === 'happy'
-                  ? 'translateY(-8px) scale(1.06)'
-                  : emotion === 'angry' || emotion === 'worried' || emotion === 'defeat'
-                    ? 'translateY(4px) scale(0.95) rotate(-2deg)'
-                    : 'none',
+                emotion === 'angry' || emotion === 'worried' || emotion === 'defeat'
+                  ? 'translateY(2px) scale(1.03) rotate(-1.5deg)'
+                  : 'none',
             }}
           />
         </div>

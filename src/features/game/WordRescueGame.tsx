@@ -99,6 +99,7 @@ export const WordRescueGame: React.FC<WordRescueGameProps> = ({
   } | null>(null);
   const [saveNotice, setSaveNotice] = useState('');
   const submittedRef = useRef(false);
+  const prevStatusRef = useRef(gameState.status);
 
   const currentQuestion = gameState.questions[gameState.currentIndex];
   const slots = useMemo(
@@ -145,6 +146,17 @@ export const WordRescueGame: React.FC<WordRescueGameProps> = ({
     soundEngine.setMusicEnabled(musicOn && !paused && gameState.status !== 'completed');
   }, [musicOn, paused, gameState.status]);
 
+  // Unlock Web Audio on first user interaction so timeout mocking crowd also plays reliably
+  useEffect(() => {
+    const unlockAudio = () => soundEngine.unlock();
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio);
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, []);
+
   // Timer tick every 1 second while playing
   useEffect(() => {
     if (paused || gameState.status !== 'playing') return;
@@ -184,16 +196,27 @@ export const WordRescueGame: React.FC<WordRescueGameProps> = ({
       });
   }, [gameState.status, gameState.outcomes, gameConfig, currentQuestion, currentUser]);
 
+  // Trigger cheering crowd (victory) or mocking crowd (wrong/timeout) exactly once per outcome transition
+  useEffect(() => {
+    const prev = prevStatusRef.current;
+    prevStatusRef.current = gameState.status;
+    if (prev === gameState.status) return;
+    if (gameState.status === 'question_won') {
+      soundEngine.playVictory();
+    } else if (gameState.status === 'question_lost') {
+      soundEngine.playDefeat();
+    }
+  }, [gameState.status]);
+
   const handleGuess = useCallback(
     (letter: string) => {
       if (paused || gameState.status !== 'playing') return;
+      soundEngine.unlock();
       setGameState((prev) => {
         const beforeScore = prev.totalScore;
         const { state: next, result } = guessLetter(prev, letter);
         if (result === 'correct') {
-          if (next.status === 'question_won') {
-            soundEngine.playVictory();
-          } else {
+          if (next.status !== 'question_won') {
             soundEngine.playCorrectLetter();
           }
           if (mode === 'team_battle') {
@@ -204,9 +227,7 @@ export const WordRescueGame: React.FC<WordRescueGameProps> = ({
             }));
           }
         } else if (result === 'wrong') {
-          if (next.status === 'question_lost') {
-            soundEngine.playDefeat();
-          } else {
+          if (next.status !== 'question_lost') {
             soundEngine.playWrongLetter();
           }
           if (mode === 'team_battle') {

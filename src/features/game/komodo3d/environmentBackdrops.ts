@@ -60,11 +60,11 @@ export const ENVIRONMENT_BACKDROPS: Record<AdventureEnvironment, EnvironmentBack
   mountain_adventure: {
     id: 'mountain_adventure',
     label: ENVIRONMENT_LABELS.mountain_adventure,
-    src: '/assets/aistudio/image_bd972941.png',
-    alt: 'Latar 3D Clipart Petualangan Gunung',
-    imgClassName: 'object-cover object-[50%_54%] scale-[1.06]',
-    containerBgClass: 'bg-[#1F3D2B]',
-    overlayScrimClass: 'from-[#0F2418]/45 via-[#0F2418]/12 to-transparent',
+    src: '/assets/aistudio/colorful-illustration-river-with-mountains-background_147933-3606_621cf22e.jpg',
+    alt: 'Latar Ilustrasi Petualangan Gunung dan Sungai',
+    imgClassName: 'object-cover object-[50%_55%] scale-[1.06]',
+    containerBgClass: 'bg-[#1E2538]',
+    overlayScrimClass: 'from-[#111827]/45 via-[#111827]/12 to-transparent',
   },
   snowy_mountain: {
     id: 'snowy_mountain',

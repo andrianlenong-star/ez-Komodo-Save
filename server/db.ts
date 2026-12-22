@@ -314,17 +314,32 @@ export function ensureOwnerAdminAccount() {
     | undefined;
 
   if (!existingOwner) {
+    const existingById = db
+      .prepare('SELECT id, email, password_hash FROM profiles WHERE id = ?')
+      .get('usr-owner') as
+      | { id: string; email: string; password_hash: string }
+      | undefined;
+
     const passwordHash = envPass ? hashPassword(envPass) : OWNER_UNCLAIMED_HASH;
-    db.prepare(
-      `INSERT INTO profiles (id, email, password_hash, full_name, display_name, role, is_active)
-       VALUES (?, ?, ?, ?, ?, 'super_admin', 1)`,
-    ).run(
-      'usr-owner',
-      ownerEmail,
-      passwordHash,
-      'Pemilik EduZone',
-      'Pemilik (Admin)',
-    );
+
+    if (existingById) {
+      db.prepare(
+        `UPDATE profiles
+         SET email = ?, password_hash = ?, role = 'super_admin', is_active = 1
+         WHERE id = ?`,
+      ).run(ownerEmail, passwordHash, existingById.id);
+    } else {
+      db.prepare(
+        `INSERT INTO profiles (id, email, password_hash, full_name, display_name, role, is_active)
+         VALUES (?, ?, ?, ?, ?, 'super_admin', 1)`,
+      ).run(
+        'usr-owner',
+        ownerEmail,
+        passwordHash,
+        'Pemilik EduZone',
+        'Pemilik (Admin)',
+      );
+    }
   } else {
     db.prepare(
       `UPDATE profiles SET role = 'super_admin', is_active = 1 WHERE id = ?`,

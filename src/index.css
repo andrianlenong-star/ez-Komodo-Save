@@ -50,6 +50,39 @@
   animation: letterPop 180ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes komodoCelebrateSpinWiggle {
+  0% {
+    transform: translateX(0) rotateY(0deg) rotateZ(0deg) skewX(0deg) translateY(0);
+  }
+  18% {
+    transform: translateX(6px) rotateY(180deg) rotateZ(-5deg) skewX(-5deg) translateY(-10px);
+  }
+  38% {
+    transform: translateX(-6px) rotateY(360deg) rotateZ(5deg) skewX(5deg) translateY(0);
+  }
+  52% {
+    transform: translateX(10px) rotateY(360deg) rotateZ(-6deg) skewX(-8deg) translateY(-7px);
+  }
+  66% {
+    transform: translateX(-10px) rotateY(360deg) rotateZ(6deg) skewX(8deg) translateY(0);
+  }
+  80% {
+    transform: translateX(9px) rotateY(360deg) rotateZ(-5deg) skewX(-7deg) translateY(-6px);
+  }
+  92% {
+    transform: translateX(-8px) rotateY(360deg) rotateZ(5deg) skewX(6deg) translateY(0);
+  }
+  100% {
+    transform: translateX(0) rotateY(360deg) rotateZ(0deg) skewX(0deg) translateY(0);
+  }
+}
+
+.animate-komodo-celebrate {
+  animation: komodoCelebrateSpinWiggle 1.65s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  transform-origin: center 88%;
+  transform-style: preserve-3d;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

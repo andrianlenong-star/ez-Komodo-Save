@@ -515,3 +515,27 @@ test('Full 16-feature end-to-end verification against Vercel Express handler', a
   });
   assert.equal(delTempTeacher.status, 200);
 });
+
+test('ensureOwnerAdminAccount updates existing usr-owner cleanly when OWNER_ADMIN_EMAIL changes', async () => {
+  const { ensureOwnerAdminAccount, db, OWNER_UNCLAIMED_HASH } = await import('./db.js');
+  const prevOwner = process.env.OWNER_ADMIN_EMAIL;
+  const prevPass = process.env.ADMIN_DEFAULT_PASSCODE;
+  try {
+    process.env.OWNER_ADMIN_EMAIL = 'new-owner@example.com';
+    delete process.env.ADMIN_DEFAULT_PASSCODE;
+    assert.doesNotThrow(() => ensureOwnerAdminAccount());
+    const row = db
+      .prepare('SELECT id, email, role, is_active, password_hash FROM profiles WHERE id = ?')
+      .get('usr-owner') as { id: string; email: string; role: string; is_active: number; password_hash: string };
+    assert.equal(row.email, 'new-owner@example.com');
+    assert.equal(row.role, 'super_admin');
+    assert.equal(row.is_active, 1);
+    assert.equal(row.password_hash, OWNER_UNCLAIMED_HASH);
+  } finally {
+    if (prevOwner === undefined) delete process.env.OWNER_ADMIN_EMAIL;
+    else process.env.OWNER_ADMIN_EMAIL = prevOwner;
+    if (prevPass === undefined) delete process.env.ADMIN_DEFAULT_PASSCODE;
+    else process.env.ADMIN_DEFAULT_PASSCODE = prevPass;
+    ensureOwnerAdminAccount();
+  }
+});

@@ -6,6 +6,7 @@ export function applyOrangeBackdropMatte(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
+  options?: { removeEnclosedVividOrange?: boolean },
 ): void {
   const total = width * height;
   if (total === 0) return;
@@ -65,6 +66,40 @@ export function applyOrangeBackdropMatte(
     if (x + 1 < width) tryEnqueue(idx + 1);
     if (y > 0) tryEnqueue(idx - width);
     if (y + 1 < height) tryEnqueue(idx + width);
+  }
+
+  // Optionally punch out enclosed pure vivid studio-orange pockets (e.g. inside arms-on-hips elbows)
+  if (options?.removeEnclosedVividOrange) {
+    const yMin = Math.floor(height * 0.46);
+    const yMax = Math.floor(height * 0.82);
+    const xMin = Math.floor(width * 0.18);
+    const xMax = Math.floor(width * 0.82);
+    head = 0;
+    tail = 0;
+    for (let y = yMin; y <= yMax; y++) {
+      for (let x = xMin; x <= xMax; x++) {
+        const idx = y * width + x;
+        if (bgMask[idx] === 1) continue;
+        const p = idx * 4;
+        const r = rgba[p];
+        const g = rgba[p + 1];
+        const b = rgba[p + 2];
+        // Pure vivid #FF6B00 studio background only (never golden spots or tan belly)
+        if (r >= 220 && g >= 62 && g <= 142 && b <= 45 && r - g >= 95 && r - b >= 180) {
+          bgMask[idx] = 1;
+          queue[tail++] = idx;
+        }
+      }
+    }
+    while (head < tail) {
+      const idx = queue[head++];
+      const x = idx % width;
+      const y = (idx - x) / width;
+      if (x > 0) tryEnqueue(idx - 1);
+      if (x + 1 < width) tryEnqueue(idx + 1);
+      if (y > 0) tryEnqueue(idx - width);
+      if (y + 1 < height) tryEnqueue(idx + width);
+    }
   }
 
   // Apply transparent alpha to exterior backdrop

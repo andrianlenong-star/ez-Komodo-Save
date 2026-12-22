@@ -6,6 +6,10 @@ import {
   renderMascotExpressionCanvas,
   type MascotExpressionVariant,
 } from './mascotExpressions';
+import {
+  computeCelebrationDance,
+  computeHipWiggleVertexOffsetX,
+} from './celebrationDance';
 
 export interface KomodoRig {
   root: THREE.Group;
@@ -22,23 +26,33 @@ export interface KomodoRig {
   expressionTextures: Partial<Record<MascotExpressionVariant, THREE.CanvasTexture>>;
   activeVariant: MascotExpressionVariant | null;
   maxAnisotropy: number;
+  baseSpritePosX: Float32Array;
+  baseSpriteNormY: Float32Array;
+  celebrateElapsed: number;
+  lastHipSway: number;
   disposables: Array<{ dispose: () => void }>;
 }
 
-const MASCOT_SRC = '/assets/aistudio/image_a67bda8c.png';
+const MASCOT_SRCS: Record<MascotExpressionVariant, string> = {
+  neutral: '/assets/aistudio/image_a67bda8c.png',
+  joy: '/assets/aistudio/komodo_clap_victory.jpg',
+  angry: '/assets/aistudio/komodo_angry_hips.jpg',
+};
+
 let cachedMattedCanvas: HTMLCanvasElement | null = null;
-let cachedMattedPromise: Promise<HTMLCanvasElement> | null = null;
 const cachedExpressionCanvases: Partial<Record<MascotExpressionVariant, HTMLCanvasElement>> = {};
+const cachedExpressionPromises: Partial<Record<MascotExpressionVariant, Promise<HTMLCanvasElement>>> = {};
 
-export function loadMattedMascotCanvas(): Promise<HTMLCanvasElement> {
-  if (cachedMattedCanvas) {
-    return Promise.resolve(cachedMattedCanvas);
-  }
-  if (cachedMattedPromise) {
-    return cachedMattedPromise;
-  }
+function loadMattedVariantFromSrc(
+  variant: MascotExpressionVariant,
+  src: string,
+): Promise<HTMLCanvasElement> {
+  const existing = cachedExpressionCanvases[variant];
+  if (existing) return Promise.resolve(existing);
+  const inflight = cachedExpressionPromises[variant];
+  if (inflight) return inflight;
 
-  cachedMattedPromise = new Promise<HTMLCanvasElement>((resolve, reject) => {
+  const promise = new Promise<HTMLCanvasElement>((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -54,28 +68,44 @@ export function loadMattedMascotCanvas(): Promise<HTMLCanvasElement> {
       }
       ctx.drawImage(img, 0, 0, w, h);
       const imgData = ctx.getImageData(0, 0, w, h);
-      applyOrangeBackdropMatte(imgData.data, w, h);
+      applyOrangeBackdropMatte(imgData.data, w, h, {
+        removeEnclosedVividOrange: variant !== 'neutral',
+      });
       ctx.putImageData(imgData, 0, 0);
-      cachedMattedCanvas = canvas;
-      cachedExpressionCanvases.neutral = canvas;
+      cachedExpressionCanvases[variant] = canvas;
+      if (variant === 'neutral') {
+        cachedMattedCanvas = canvas;
+      }
       resolve(canvas);
     };
-    img.onerror = () => reject(new Error('Failed to load Komodo mascot asset'));
-    img.src = MASCOT_SRC;
+    img.onerror = () => {
+      // Fallback to synthetic overlay from neutral mascot if a pose asset fails
+      if (variant !== 'neutral' && cachedMattedCanvas) {
+        const rendered = renderMascotExpressionCanvas(cachedMattedCanvas, variant);
+        cachedExpressionCanvases[variant] = rendered;
+        resolve(rendered);
+        return;
+      }
+      reject(new Error(`Failed to load Komodo mascot asset: ${src}`));
+    };
+    img.src = src;
   });
 
-  return cachedMattedPromise;
+  cachedExpressionPromises[variant] = promise;
+  return promise;
 }
 
-export async function loadMattedMascotExpressionCanvas(
+export function loadMattedMascotCanvas(): Promise<HTMLCanvasElement> {
+  // Preload all 3 pose canvases immediately so victory clapping & angry hips swap with zero lag
+  void loadMattedVariantFromSrc('joy', MASCOT_SRCS.joy);
+  void loadMattedVariantFromSrc('angry', MASCOT_SRCS.angry);
+  return loadMattedVariantFromSrc('neutral', MASCOT_SRCS.neutral);
+}
+
+export function loadMattedMascotExpressionCanvas(
   variant: MascotExpressionVariant,
 ): Promise<HTMLCanvasElement> {
-  const existing = cachedExpressionCanvases[variant];
-  if (existing) return existing;
-  const baseCanvas = await loadMattedMascotCanvas();
-  const rendered = renderMascotExpressionCanvas(baseCanvas, variant);
-  cachedExpressionCanvases[variant] = rendered;
-  return rendered;
+  return loadMattedVariantFromSrc(variant, MASCOT_SRCS[variant]);
 }
 
 function getOrCreateExpressionTexture(
@@ -85,11 +115,7 @@ function getOrCreateExpressionTexture(
   const existing = rig.expressionTextures[variant];
   if (existing) return existing;
 
-  let canvas = cachedExpressionCanvases[variant];
-  if (!canvas && cachedMattedCanvas) {
-    canvas = renderMascotExpressionCanvas(cachedMattedCanvas, variant);
-    cachedExpressionCanvases[variant] = canvas;
-  }
+  const canvas = cachedExpressionCanvases[variant];
   if (!canvas) return null;
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -116,6 +142,8 @@ export function applyKomodoRigExpressionTexture(
     rig.spriteMaterial.needsUpdate = true;
     rig.spriteMesh.visible = true;
     rig.activeVariant = variant;
+    // Align claws cleanly with ground y = 0 for sitting vs taller standing poses
+    rig.spriteMesh.position.y = variant === 'neutral' ? 2.55 * 0.31 : 2.55 * 0.43;
   }
 }
 
@@ -161,12 +189,17 @@ export function buildKomodoMascot(
   bodyGroup.position.set(0, 0.02, 0);
   root.add(bodyGroup);
 
-  // Subtle curved 3D card preserving exact Komodo artwork proportions
+  // Subdivided curved 3D card supporting smooth hip-wiggle deformation with anchored claws
   const planeSize = 2.55;
-  const spriteGeo = track(new THREE.PlaneGeometry(planeSize, planeSize, 18, 1));
+  const spriteGeo = track(new THREE.PlaneGeometry(planeSize, planeSize, 18, 12));
   const posAttr = spriteGeo.attributes.position;
+  const baseSpritePosX = new Float32Array(posAttr.count);
+  const baseSpriteNormY = new Float32Array(posAttr.count);
   for (let i = 0; i < posAttr.count; i++) {
     const x = posAttr.getX(i);
+    const y = posAttr.getY(i);
+    baseSpritePosX[i] = x;
+    baseSpriteNormY[i] = (y + planeSize * 0.5) / planeSize;
     const normX = x / (planeSize * 0.5);
     const curveZ = (1 - normX * normX) * 0.14;
     posAttr.setZ(i, curveZ);
@@ -311,27 +344,24 @@ export function buildKomodoMascot(
     expressionTextures: {},
     activeVariant: null,
     maxAnisotropy,
+    baseSpritePosX,
+    baseSpriteNormY,
+    celebrateElapsed: 0,
+    lastHipSway: 0,
     disposables,
   };
 
-  if (cachedMattedCanvas) {
-    // Pre-build all 3 expression textures so expression changes are zero-latency
+  // Preload all 3 dedicated pose textures so swaps happen immediately on answer/timeout
+  Promise.allSettled([
+    loadMattedVariantFromSrc('neutral', MASCOT_SRCS.neutral),
+    loadMattedVariantFromSrc('joy', MASCOT_SRCS.joy),
+    loadMattedVariantFromSrc('angry', MASCOT_SRCS.angry),
+  ]).then(() => {
     getOrCreateExpressionTexture(rig, 'neutral');
     getOrCreateExpressionTexture(rig, 'joy');
     getOrCreateExpressionTexture(rig, 'angry');
     onTextureReady?.(rig);
-  } else {
-    loadMattedMascotCanvas()
-      .then(() => {
-        getOrCreateExpressionTexture(rig, 'neutral');
-        getOrCreateExpressionTexture(rig, 'joy');
-        getOrCreateExpressionTexture(rig, 'angry');
-        onTextureReady?.(rig);
-      })
-      .catch(() => {
-        // Fallback handled gracefully by stage error/low-graphics path
-      });
-  }
+  });
 
   return rig;
 }
@@ -367,108 +397,128 @@ export function updateKomodoAnimation(
   rig.learningGroup.visible = false;
   rig.angerGroup.visible = false;
 
-  switch (emotion) {
-    case 'idle':
-      rotY += Math.sin(elapsed * 0.9) * 0.09;
-      break;
+  let directSpinY: number | null = null;
+  let targetHipSway = 0;
 
-    case 'happy': {
-      const hop = Math.abs(Math.sin(elapsed * 6.4));
-      posY = 0.02 + hop * 0.28;
-      scaleY = 0.94 + hop * 0.14;
-      scaleX = 1.06 - hop * 0.07;
-      rotZ = Math.sin(elapsed * 6.4) * 0.08;
-      TARGET_AURA_COLOR.setHex(0x10b981);
-      auraOpacity = 0.48;
-      break;
+  if (emotion === 'happy' || emotion === 'victory') {
+    rig.celebrateElapsed += dt;
+    const dance = computeCelebrationDance(rig.celebrateElapsed, emotion);
+    posX = dance.posX;
+    posY = dance.posY;
+    rotX = 0;
+    directSpinY = dance.spinY;
+    rotZ = dance.tiltZ;
+    scaleX = dance.scaleX;
+    scaleY = dance.scaleY;
+    targetHipSway = dance.hipSway;
+    TARGET_AURA_COLOR.setHex(emotion === 'victory' ? 0xf59e0b : 0x10b981);
+    auraOpacity = dance.auraOpacity;
+  } else {
+    rig.celebrateElapsed = 0;
+    switch (emotion) {
+      case 'idle':
+        rotY += Math.sin(elapsed * 0.9) * 0.09;
+        break;
+
+      case 'thinking':
+        rig.thinkingGroup.visible = true;
+        rig.thinkingGroup.position.y = 1.38 + Math.sin(elapsed * 2.4) * 0.06;
+        rig.thinkingGroup.rotation.y = Math.sin(elapsed * 1.4) * 0.18;
+        rotZ = 0.11 + Math.sin(elapsed * 1.6) * 0.03;
+        rotY = 0.18 + pointerX * 0.12;
+        break;
+
+      case 'encouraging':
+        posY = 0.02 + Math.abs(Math.sin(elapsed * 4.4)) * 0.1;
+        rotZ = Math.sin(elapsed * 4.4) * 0.09;
+        rotX = -0.06;
+        auraOpacity = 0.5 + Math.sin(elapsed * 5) * 0.18;
+        break;
+
+      case 'angry': {
+        rig.angerGroup.visible = true;
+        const pulse = Math.sin(elapsed * 14);
+        rig.angerGroup.position.y = 1.98 + Math.abs(pulse) * 0.08;
+        rig.angerGroup.scale.setScalar(1 + pulse * 0.14);
+        posX = Math.sin(elapsed * 26) * 0.035;
+        posY = 0.02;
+        scaleY = 1.0 + Math.abs(Math.sin(elapsed * 6)) * 0.04;
+        scaleX = 1.03 - Math.abs(Math.sin(elapsed * 6)) * 0.02;
+        rotX = 0.04;
+        rotY = Math.sin(elapsed * 10) * 0.14 + pointerX * 0.06;
+        rotZ = Math.sin(elapsed * 12) * 0.065;
+        TARGET_COLOR.setHex(0xffffff);
+        TARGET_AURA_COLOR.setHex(0xef4444);
+        auraOpacity = 0.58 + Math.sin(elapsed * 8) * 0.16;
+        break;
+      }
+
+      case 'worried':
+        rig.angerGroup.visible = true;
+        rig.angerGroup.position.y = 1.95 + Math.sin(elapsed * 9) * 0.05;
+        posX = Math.sin(elapsed * 22) * 0.024;
+        posY = 0.02;
+        scaleY = 1.0;
+        scaleX = 1.02;
+        rotX = 0.03;
+        rotZ = Math.sin(elapsed * 7.5) * 0.045;
+        TARGET_COLOR.setHex(0xffffff);
+        TARGET_AURA_COLOR.setHex(0xf97316);
+        auraOpacity = 0.42;
+        break;
+
+      case 'defeat': {
+        // Firm upright hands-on-hips angry foot-stomp / scolding shake
+        rig.angerGroup.visible = true;
+        const puff = Math.abs(Math.sin(elapsed * 10));
+        rig.angerGroup.position.y = 2.0 + puff * 0.07;
+        rig.angerGroup.scale.setScalar(1 + puff * 0.12);
+        posX = Math.sin(elapsed * 16) * 0.028;
+        posY = 0.02;
+        scaleY = 1.0 + Math.abs(Math.sin(elapsed * 4.5)) * 0.035;
+        scaleX = 1.02;
+        rotX = 0.04;
+        rotZ = Math.sin(elapsed * 6.2) * 0.055;
+        TARGET_COLOR.setHex(0xffffff);
+        TARGET_AURA_COLOR.setHex(0xdc2626);
+        auraOpacity = 0.5 + Math.sin(elapsed * 6) * 0.14;
+        break;
+      }
+
+      case 'learning':
+        rig.learningGroup.visible = true;
+        rig.learningGroup.position.y = 1.48 + Math.sin(elapsed * 2.8) * 0.07;
+        rig.learningGroup.rotation.y = elapsed * 1.8;
+        rotX = -0.05 + Math.sin(elapsed * 3.2) * 0.05;
+        auraOpacity = 0.35;
+        break;
     }
+  }
 
-    case 'thinking':
-      rig.thinkingGroup.visible = true;
-      rig.thinkingGroup.position.y = 1.38 + Math.sin(elapsed * 2.4) * 0.06;
-      rig.thinkingGroup.rotation.y = Math.sin(elapsed * 1.4) * 0.18;
-      rotZ = 0.11 + Math.sin(elapsed * 1.6) * 0.03;
-      rotY = 0.18 + pointerX * 0.12;
-      break;
-
-    case 'encouraging':
-      posY = 0.02 + Math.abs(Math.sin(elapsed * 4.4)) * 0.1;
-      rotZ = Math.sin(elapsed * 4.4) * 0.09;
-      rotX = -0.06;
-      auraOpacity = 0.5 + Math.sin(elapsed * 5) * 0.18;
-      break;
-
-    case 'angry': {
-      rig.angerGroup.visible = true;
-      const pulse = Math.sin(elapsed * 14);
-      rig.angerGroup.position.y = 1.66 + Math.abs(pulse) * 0.07;
-      rig.angerGroup.scale.setScalar(1 + pulse * 0.12);
-      posX = Math.sin(elapsed * 28) * 0.035;
-      posY = 0.015;
-      scaleY = 0.93;
-      scaleX = 1.06;
-      rotX = 0.12;
-      rotY = Math.sin(elapsed * 11) * 0.16 + pointerX * 0.08;
-      rotZ = Math.sin(elapsed * 14) * 0.07;
-      TARGET_COLOR.setHex(0xffdfd6);
-      TARGET_AURA_COLOR.setHex(0xef4444);
-      auraOpacity = 0.55 + Math.sin(elapsed * 8) * 0.15;
-      break;
+  // Apply hip-wiggle horizontal waist deformation (resets cleanly to base shape when idle/angry)
+  const nextHipSway = damp(rig.lastHipSway, targetHipSway, 16);
+  if (Math.abs(nextHipSway) > 1e-4 || Math.abs(rig.lastHipSway) > 1e-4) {
+    const posAttr = rig.spriteMesh.geometry.attributes.position as THREE.BufferAttribute;
+    const baseX = rig.baseSpritePosX;
+    const normY = rig.baseSpriteNormY;
+    for (let i = 0; i < posAttr.count; i++) {
+      posAttr.setX(i, baseX[i] + computeHipWiggleVertexOffsetX(normY[i], nextHipSway));
     }
-
-    case 'worried':
-      rig.angerGroup.visible = true;
-      rig.angerGroup.position.y = 1.64 + Math.sin(elapsed * 9) * 0.04;
-      posX = Math.sin(elapsed * 26) * 0.026;
-      posY = 0.01;
-      scaleY = 0.94;
-      scaleX = 1.04;
-      rotX = 0.09;
-      rotZ = Math.sin(elapsed * 7.5) * 0.05;
-      TARGET_COLOR.setHex(0xffe4dc);
-      TARGET_AURA_COLOR.setHex(0xf97316);
-      auraOpacity = 0.4;
-      break;
-
-    case 'victory': {
-      const jump = Math.abs(Math.sin(elapsed * 7.4));
-      posY = 0.02 + jump * 0.36;
-      rotY = Math.sin(elapsed * 3.4) * 0.28;
-      rotZ = Math.sin(elapsed * 7.4) * 0.11;
-      scaleY = 0.92 + jump * 0.16;
-      scaleX = 1.08 - jump * 0.09;
-      TARGET_AURA_COLOR.setHex(0xf59e0b);
-      auraOpacity = 0.72;
-      break;
-    }
-
-    case 'defeat':
-      rig.angerGroup.visible = true;
-      rig.angerGroup.position.y = 1.62 + Math.sin(elapsed * 5) * 0.03;
-      posY = 0.0;
-      scaleY = 0.9;
-      scaleX = 1.06;
-      rotX = 0.14;
-      rotZ = Math.sin(elapsed * 2.2) * 0.05;
-      TARGET_COLOR.setHex(0xf7d7d0);
-      TARGET_AURA_COLOR.setHex(0xdc2626);
-      auraOpacity = 0.36;
-      break;
-
-    case 'learning':
-      rig.learningGroup.visible = true;
-      rig.learningGroup.position.y = 1.48 + Math.sin(elapsed * 2.8) * 0.07;
-      rig.learningGroup.rotation.y = elapsed * 1.8;
-      rotX = -0.05 + Math.sin(elapsed * 3.2) * 0.05;
-      auraOpacity = 0.35;
-      break;
+    posAttr.needsUpdate = true;
+    rig.lastHipSway = Math.abs(nextHipSway) > 1e-4 ? nextHipSway : 0;
   }
 
   rig.bodyGroup.position.x = damp(rig.bodyGroup.position.x, posX, 14);
   rig.bodyGroup.position.y = damp(rig.bodyGroup.position.y, posY, 12);
   rig.bodyGroup.rotation.x = damp(rig.bodyGroup.rotation.x, rotX, 10);
-  rig.bodyGroup.rotation.y = damp(rig.bodyGroup.rotation.y, rotY, 10);
-  rig.bodyGroup.rotation.z = damp(rig.bodyGroup.rotation.z, rotZ, 10);
+  if (directSpinY !== null) {
+    rig.bodyGroup.rotation.y = directSpinY;
+  } else {
+    // Normalize current angle into [-PI, PI] before damping so exiting a 360° spin never snaps wildly
+    const wrapped = THREE.MathUtils.euclideanModulo(rig.bodyGroup.rotation.y + Math.PI, Math.PI * 2) - Math.PI;
+    rig.bodyGroup.rotation.y = damp(wrapped, rotY, 10);
+  }
+  rig.bodyGroup.rotation.z = damp(rig.bodyGroup.rotation.z, rotZ, 12);
   rig.bodyGroup.scale.x = damp(rig.bodyGroup.scale.x, scaleX, 12);
   rig.bodyGroup.scale.y = damp(rig.bodyGroup.scale.y, scaleY, 12);
   rig.spriteMaterial.color.lerp(TARGET_COLOR, Math.min(1, dt * 8));
@@ -481,5 +531,5 @@ export function updateKomodoAnimation(
   rig.shadowMaterial.opacity = Math.max(0.35, 1.0 - lift * 1.2);
 
   rig.auraMaterial.opacity = damp(rig.auraMaterial.opacity, auraOpacity, 8);
-  rig.auraRing.rotation.z = elapsed * 0.6;
+  rig.auraRing.rotation.y = elapsed * 0.6;
 }
