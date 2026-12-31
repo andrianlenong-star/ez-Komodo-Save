@@ -55,6 +55,8 @@ function mapUserProfile(user: Record<string, unknown>) {
 function mapQuestionRow(r: Record<string, unknown>): QuestionItem {
   return {
     id: String(r.id),
+    bankId: r.bank_id ? String(r.bank_id) : null,
+    bankName: r.bank_name ? String(r.bank_name) : undefined,
     title: String(r.title),
     hiddenAnswer: String(r.hidden_answer),
     category: String(r.category),
@@ -1541,10 +1543,49 @@ export function registerRoutes(app: Express) {
 
   // ==================== QUESTION STUDIO & QUESTION BANK ====================
   app.get(
+    '/api/question-banks',
+    requireAuth,
+    requireRole('teacher', 'super_admin'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const rows = db
+        .prepare(
+          `SELECT qb.*,
+                  COUNT(q.id) as question_count
+           FROM question_banks qb
+           LEFT JOIN questions q
+             ON q.bank_id = qb.id
+            AND (q.is_public = 1 OR q.creator_id = ? OR ? = 'super_admin')
+           WHERE (qb.is_shared = 1 OR qb.owner_id = ? OR ? = 'super_admin')
+           GROUP BY qb.id
+           ORDER BY
+             CASE WHEN qb.id LIKE 'bank-bi-k%' THEN 0 ELSE 1 END,
+             qb.name ASC`,
+        )
+        .all(req.user!.userId, req.user!.role, req.user!.userId, req.user!.role) as Array<
+        Record<string, unknown>
+      >;
+
+      res.json({
+        banks: rows.map((r) => ({
+          id: String(r.id),
+          name: String(r.name),
+          description: String(r.description ?? ''),
+          ownerId: String(r.owner_id),
+          isShared: Boolean(r.is_shared),
+          questionCount: Number(r.question_count ?? 0),
+          createdAt: String(r.created_at),
+        })),
+      });
+    },
+  );
+
+  app.get(
     '/api/questions',
     requireAuth,
     requireRole('teacher', 'super_admin'),
     (req: AuthenticatedRequest, res: Response) => {
+      const bankId = req.query.bankId ? String(req.query.bankId).trim() : '';
+      const chapter = req.query.chapter ? String(req.query.chapter).trim() : '';
       const subjectId = req.query.subjectId ? String(req.query.subjectId) : '';
       const gradeLevel = req.query.gradeLevel ? Number(req.query.gradeLevel) : 0;
       const difficulty = req.query.difficulty ? String(req.query.difficulty) : '';
@@ -1552,14 +1593,23 @@ export function registerRoutes(app: Express) {
       const search = req.query.search ? String(req.query.search).trim() : '';
 
       let sql = `
-        SELECT q.*, s.name as subject_name, p.full_name as creator_name
+        SELECT q.*, s.name as subject_name, p.full_name as creator_name, qb.name as bank_name
         FROM questions q
         JOIN subjects s ON s.id = q.subject_id
         JOIN profiles p ON p.id = q.creator_id
+        LEFT JOIN question_banks qb ON qb.id = q.bank_id
         WHERE (q.is_public = 1 OR q.creator_id = ? OR ? = 'super_admin')
       `;
       const params: Array<string | number> = [req.user!.userId, req.user!.role];
 
+      if (bankId) {
+        sql += ` AND q.bank_id = ?`;
+        params.push(bankId);
+      }
+      if (chapter) {
+        sql += ` AND upper(q.category) LIKE upper(?)`;
+        params.push(`${chapter}:%`);
+      }
       if (subjectId) {
         sql += ` AND q.subject_id = ?`;
         params.push(subjectId);
@@ -1577,12 +1627,19 @@ export function registerRoutes(app: Express) {
         params.push(status);
       }
       if (search) {
-        sql += ` AND (lower(q.title) LIKE lower(?) OR lower(q.hidden_answer) LIKE lower(?) OR lower(q.clue) LIKE lower(?) OR lower(q.category) LIKE lower(?))`;
+        sql += ` AND (lower(q.title) LIKE lower(?) OR lower(q.hidden_answer) LIKE lower(?) OR lower(q.clue) LIKE lower(?) OR lower(q.category) LIKE lower(?) OR lower(q.learning_objective) LIKE lower(?))`;
         const term = `%${search}%`;
-        params.push(term, term, term, term);
+        params.push(term, term, term, term, term);
       }
 
-      sql += ` ORDER BY q.created_at DESC`;
+      sql += `
+        ORDER BY
+          CASE WHEN q.bank_id LIKE 'bank-bi-k%' THEN 0 ELSE 1 END,
+          q.grade_level ASC,
+          q.category ASC,
+          q.id ASC,
+          q.created_at DESC
+      `;
       const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
       res.json({ questions: rows.map(mapQuestionRow) });
     },
@@ -1610,14 +1667,23 @@ export function registerRoutes(app: Express) {
       }
 
       const id = `q-${crypto.randomUUID().slice(0, 8)}`;
+      const requestedBankId = body.bankId ? String(body.bankId).trim() : '';
+      const bankRow = requestedBankId
+        ? (db.prepare('SELECT id FROM question_banks WHERE id = ?').get(requestedBankId) as
+            | { id: string }
+            | undefined)
+        : undefined;
+      const targetBankId = bankRow?.id ?? 'bank-nasional';
+
       db.prepare(
         `INSERT INTO questions (
           id, bank_id, title, hidden_answer, category, subject_id, grade_level, difficulty,
           clue, explanation, image_key, image_url, audio_text, learning_objective, points,
           time_limit_seconds, allowed_attempts, game_mode, creator_id, is_public, status
-        ) VALUES (?, 'bank-nasional', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
+        targetBankId,
         String(body.title || cleanAnswer).trim(),
         cleanAnswer,
         String(body.category || 'Kosakata').trim(),
@@ -1641,8 +1707,12 @@ export function registerRoutes(app: Express) {
 
       const created = db
         .prepare(
-          `SELECT q.*, s.name as subject_name, p.full_name as creator_name
-           FROM questions q JOIN subjects s ON s.id = q.subject_id JOIN profiles p ON p.id = q.creator_id WHERE q.id = ?`,
+          `SELECT q.*, s.name as subject_name, p.full_name as creator_name, qb.name as bank_name
+           FROM questions q
+           JOIN subjects s ON s.id = q.subject_id
+           JOIN profiles p ON p.id = q.creator_id
+           LEFT JOIN question_banks qb ON qb.id = q.bank_id
+           WHERE q.id = ?`,
         )
         .get(id) as Record<string, unknown>;
 

@@ -9,6 +9,7 @@ import type {
   GameMode,
   LeaderboardEntry,
   LiveSessionState,
+  QuestionBankItem,
   QuestionItem,
   StudentDisambiguationCandidate,
   StudentProgressSummary,
@@ -414,7 +415,16 @@ export const api = {
     ),
 
   // Question Studio
+  getQuestionBanks: () =>
+    apiFetch<{ banks: QuestionBankItem[] }>(
+      '/api/question-banks',
+      {},
+      'Daftar Bank Soal',
+    ),
+
   getQuestions: (filters?: {
+    bankId?: string;
+    chapter?: string;
     subjectId?: string;
     gradeLevel?: number;
     difficulty?: string;
@@ -422,6 +432,8 @@ export const api = {
     search?: string;
   }) => {
     const params = new URLSearchParams();
+    if (filters?.bankId) params.set('bankId', filters.bankId);
+    if (filters?.chapter) params.set('chapter', filters.chapter);
     if (filters?.subjectId) params.set('subjectId', filters.subjectId);
     if (filters?.gradeLevel) params.set('gradeLevel', String(filters.gradeLevel));
     if (filters?.difficulty) params.set('difficulty', filters.difficulty);

@@ -15,6 +15,7 @@ import { api } from '../../services/api';
 import type {
   DifficultyLevel,
   GameMode,
+  QuestionBankItem,
   QuestionItem,
   SubjectItem,
 } from '../../types/index';
@@ -40,6 +41,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
 }) => {
   const [tab, setTab] = useState<QuestionStudioTab>(initialTab);
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
+  const [questionBanks, setQuestionBanks] = useState<QuestionBankItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
@@ -48,6 +50,8 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
   }, [initialTab]);
 
   // Filters
+  const [filterBank, setFilterBank] = useState('');
+  const [filterChapter, setFilterChapter] = useState('');
   const [filterSubject, setFilterSubject] = useState('');
   const [filterGrade, setFilterGrade] = useState(0);
   const [filterDiff, setFilterDiff] = useState('');
@@ -99,10 +103,21 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
   >([]);
   const [aiLoading, setAiLoading] = useState(false);
 
+  const loadQuestionBanks = async () => {
+    try {
+      const res = await api.getQuestionBanks();
+      setQuestionBanks(res.banks);
+    } catch {
+      // Bank list is supplementary; main question errors show in loadQuestions
+    }
+  };
+
   const loadQuestions = async () => {
     setLoading(true);
     try {
       const res = await api.getQuestions({
+        bankId: filterBank || undefined,
+        chapter: filterChapter || undefined,
         subjectId: filterSubject || undefined,
         gradeLevel: filterGrade || undefined,
         difficulty: filterDiff || undefined,
@@ -121,8 +136,12 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
   };
 
   useEffect(() => {
+    loadQuestionBanks();
+  }, []);
+
+  useEffect(() => {
     loadQuestions();
-  }, [filterSubject, filterGrade, filterDiff, filterStatus, searchText]);
+  }, [filterBank, filterChapter, filterSubject, filterGrade, filterDiff, filterStatus, searchText]);
 
   const resetManualForm = () => {
     setEditingId(null);
@@ -175,7 +194,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
       }
       resetManualForm();
       setTab('bank');
-      await loadQuestions();
+      await Promise.all([loadQuestions(), loadQuestionBanks()]);
       onQuestionsChanged?.();
     } catch (err) {
       setFeedback({
@@ -214,7 +233,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
         status: 'draft',
       });
       setFeedback({ type: 'ok', msg: `Soal "${q.title}" berhasil diduplikasi.` });
-      await loadQuestions();
+      await Promise.all([loadQuestions(), loadQuestionBanks()]);
       onQuestionsChanged?.();
     } catch (err) {
       setFeedback({ type: 'err', msg: err instanceof Error ? err.message : 'Gagal menduplikasi.' });
@@ -225,7 +244,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
     try {
       await api.deleteQuestion(q.id);
       setFeedback({ type: 'ok', msg: `Soal "${q.title}" dihapus.` });
-      await loadQuestions();
+      await Promise.all([loadQuestions(), loadQuestionBanks()]);
       onQuestionsChanged?.();
     } catch (err) {
       setFeedback({ type: 'err', msg: err instanceof Error ? err.message : 'Gagal menghapus soal.' });
@@ -245,12 +264,14 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
 
   const handleExportQuestionsCsv = () => {
     const csv = toCsvString(
-      ['Jawaban', 'Petunjuk', 'Penjelasan', 'Kategori', 'Kelas', 'Kesulitan', 'Judul'],
+      ['Bank Soal', 'Jawaban', 'Petunjuk', 'Penjelasan', 'Kategori / BAB', 'Tujuan Pembelajaran', 'Kelas', 'Kesulitan', 'Judul'],
       questions.map((q) => [
+        q.bankName ?? 'Bank Soal Umum',
         q.hiddenAnswer,
         q.clue,
         q.explanation,
         q.category,
+        q.learningObjective,
         q.gradeLevel,
         q.difficulty,
         q.title,
@@ -260,7 +281,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'bank-soal-eduzone.csv';
+    a.download = filterBank ? `${filterBank}.csv` : 'bank-soal-eduzone.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -293,7 +314,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
       setBulkText('');
       setBulkPreview([]);
       setTab('bank');
-      await loadQuestions();
+      await Promise.all([loadQuestions(), loadQuestionBanks()]);
       onQuestionsChanged?.();
     } catch (err) {
       setFeedback({ type: 'err', msg: err instanceof Error ? err.message : 'Gagal impor massal.' });
@@ -343,7 +364,7 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
       setFeedback({ type: 'ok', msg: `${res.inserted} soal AI berhasil diterbitkan ke Bank Soal.` });
       setAiDrafts([]);
       setTab('bank');
-      await loadQuestions();
+      await Promise.all([loadQuestions(), loadQuestionBanks()]);
       onQuestionsChanged?.();
     } catch (err) {
       setFeedback({ type: 'err', msg: err instanceof Error ? err.message : 'Gagal menyimpan draf AI.' });
@@ -420,14 +441,85 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
       {/* TAB 1: SEARCHABLE QUESTION BANK */}
       {tab === 'bank' && (
         <div className="rounded-2xl border border-[#D4DCE8] bg-white p-5 space-y-4 shadow-xs">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {questionBanks.length > 0 && (
+            <div className="space-y-2 border-b border-[#EEF2F7] pb-4">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wide text-[#475569]">
+                  Pilih Bank Soal Terpisah
+                </p>
+                {filterBank && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterBank('');
+                      setFilterChapter('');
+                    }}
+                    className="text-xs font-semibold text-[#C2410C] hover:underline"
+                  >
+                    Tampilkan Semua Bank
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterBank('');
+                    setFilterChapter('');
+                  }}
+                  className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                    filterBank === ''
+                      ? 'border-[#172A46] bg-[#172A46] text-white'
+                      : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#172A46] hover:bg-[#EEF2F7]'
+                  }`}
+                >
+                  <div className="text-xs font-bold">Semua Bank Soal</div>
+                  <div className={`text-[11px] ${filterBank === '' ? 'text-white/80' : 'text-[#475569]'}`}>
+                    {questionBanks.reduce((sum, b) => sum + b.questionCount, 0)} soal total
+                  </div>
+                </button>
+                {questionBanks.map((bank) => {
+                  const active = filterBank === bank.id;
+                  return (
+                    <button
+                      key={bank.id}
+                      type="button"
+                      onClick={() => {
+                        setFilterBank(bank.id);
+                        setFilterChapter('');
+                        setFilterSubject('');
+                        setFilterGrade(0);
+                      }}
+                      className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                        active
+                          ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                          : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#172A46] hover:bg-[#EEF2F7]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold leading-snug">{bank.name}</div>
+                      <div className={`text-[11px] ${active ? 'text-white/85' : 'text-[#475569]'}`}>
+                        {bank.questionCount} soal tersedia
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {filterBank && (
+                <p className="text-xs text-[#475569]">
+                  {questionBanks.find((b) => b.id === filterBank)?.description}
+                </p>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
             <div className="relative lg:col-span-2">
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#64748B]" />
               <input
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Cari jawaban, petunjuk, atau topik..."
+                placeholder="Cari jawaban, petunjuk, BAB, atau tujuan..."
                 className="w-full rounded-xl border border-[#CBD5E1] py-2 pl-9 pr-3 text-sm focus:border-[#172A46] focus:outline-none"
               />
             </div>
@@ -456,6 +548,19 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
               ))}
             </select>
             <select
+              value={filterChapter}
+              onChange={(e) => setFilterChapter(e.target.value)}
+              aria-label="Filter BAB"
+              className="rounded-xl border border-[#CBD5E1] px-3 py-2 text-sm focus:border-[#172A46] focus:outline-none"
+            >
+              <option value="">Semua BAB (1–8)</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8].map((b) => (
+                <option key={b} value={`BAB ${b}`}>
+                  BAB {b}
+                </option>
+              ))}
+            </select>
+            <select
               value={filterDiff}
               onChange={(e) => setFilterDiff(e.target.value)}
               className="rounded-xl border border-[#CBD5E1] px-3 py-2 text-sm focus:border-[#172A46] focus:outline-none"
@@ -474,65 +579,80 @@ export const QuestionStudio: React.FC<QuestionStudioProps> = ({
               Belum ada soal yang cocok dengan filter pencarian.
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-[#D4DCE8] text-xs font-semibold text-[#475569]">
-                    <th className="py-2.5 pr-4">Jawaban Tersembunyi</th>
-                    <th className="py-2.5 pr-4">Petunjuk</th>
-                    <th className="py-2.5 pr-4">Mapel / Kelas</th>
-                    <th className="py-2.5 pr-4">Kesulitan / Status</th>
-                    <th className="py-2.5 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#EEF2F7]">
-                  {questions.slice(0, 40).map((q) => (
-                    <tr key={q.id}>
-                      <td className="py-3 pr-4 font-mono font-bold text-[#172A46]">
-                        {q.hiddenAnswer}
-                      </td>
-                      <td className="py-3 pr-4 max-w-md text-[#334155]">{q.clue}</td>
-                      <td className="py-3 pr-4 text-xs text-[#475569] whitespace-nowrap">
-                        {q.subjectName} · Kelas {q.gradeLevel}
-                      </td>
-                      <td className="py-3 pr-4 text-xs text-[#475569] capitalize whitespace-nowrap">
-                        {q.difficulty} · {q.status === 'published' ? 'Terbit' : 'Draf'}
-                      </td>
-                      <td className="py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleEditQuestion(q)}
-                            title="Ubah soal"
-                            aria-label={`Ubah ${q.title}`}
-                            className="rounded-lg p-1.5 text-[#475569] hover:bg-[#EEF2F7] hover:text-[#172A46]"
-                          >
-                            <Edit3 className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDuplicateQuestion(q)}
-                            title="Duplikasi soal"
-                            aria-label={`Duplikasi ${q.title}`}
-                            className="rounded-lg p-1.5 text-[#475569] hover:bg-[#EEF2F7] hover:text-[#172A46]"
-                          >
-                            <Copy className="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteQuestion(q)}
-                            title="Hapus soal"
-                            aria-label={`Hapus ${q.title}`}
-                            className="rounded-lg p-1.5 text-[#DC2626] hover:bg-[#FEF2F2]"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </td>
+            <div className="space-y-3">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-[#D4DCE8] text-xs font-semibold text-[#475569]">
+                      <th className="py-2.5 pr-4">Jawaban Tersembunyi</th>
+                      <th className="py-2.5 pr-4">Petunjuk & Tujuan Pembelajaran</th>
+                      <th className="py-2.5 pr-4">Mapel / Kelas / BAB</th>
+                      <th className="py-2.5 pr-4">Kesulitan / Status</th>
+                      <th className="py-2.5 text-right">Aksi</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF2F7]">
+                    {questions.slice(0, 250).map((q) => (
+                      <tr key={q.id}>
+                        <td className="py-3 pr-4 font-mono font-bold text-[#172A46] whitespace-nowrap">
+                          {q.hiddenAnswer}
+                        </td>
+                        <td className="py-3 pr-4 max-w-md text-[#334155]">
+                          <div>{q.clue}</div>
+                          {q.learningObjective && (
+                            <div className="mt-1 text-[11px] font-medium text-[#0F766E]">
+                              TP: {q.learningObjective}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 pr-4 text-xs text-[#475569]">
+                          <div className="font-semibold text-[#172A46] whitespace-nowrap">
+                            {q.subjectName} · Kelas {q.gradeLevel}
+                          </div>
+                          <div className="text-[11px] text-[#64748B]">{q.category}</div>
+                        </td>
+                        <td className="py-3 pr-4 text-xs text-[#475569] capitalize whitespace-nowrap">
+                          {q.difficulty} · {q.status === 'published' ? 'Terbit' : 'Draf'}
+                        </td>
+                        <td className="py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleEditQuestion(q)}
+                              title="Ubah soal"
+                              aria-label={`Ubah ${q.title}`}
+                              className="rounded-lg p-1.5 text-[#475569] hover:bg-[#EEF2F7] hover:text-[#172A46]"
+                            >
+                              <Edit3 className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDuplicateQuestion(q)}
+                              title="Duplikasi soal"
+                              aria-label={`Duplikasi ${q.title}`}
+                              className="rounded-lg p-1.5 text-[#475569] hover:bg-[#EEF2F7] hover:text-[#172A46]"
+                            >
+                              <Copy className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteQuestion(q)}
+                              title="Hapus soal"
+                              aria-label={`Hapus ${q.title}`}
+                              className="rounded-lg p-1.5 text-[#DC2626] hover:bg-[#FEF2F2]"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-right text-xs text-[#64748B]">
+                Menampilkan {Math.min(questions.length, 250)} dari {questions.length} soal
+              </p>
             </div>
           )}
         </div>

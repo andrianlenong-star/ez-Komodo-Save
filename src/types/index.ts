@@ -72,8 +72,20 @@ export interface TopicItem {
   gradeLevel: number;
 }
 
+export interface QuestionBankItem {
+  id: string;
+  name: string;
+  description: string;
+  ownerId: string;
+  isShared: boolean;
+  questionCount: number;
+  createdAt: string;
+}
+
 export interface QuestionItem {
   id: string;
+  bankId?: string | null;
+  bankName?: string;
   title: string;
   hiddenAnswer: string;
   category: string;

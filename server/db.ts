@@ -6,6 +6,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { getAdminDefaultPasscode, getOwnerEmail, hashPassword } from './auth.js';
 import { SEED_ACHIEVEMENTS, SEED_QUESTIONS, SEED_SUBJECTS } from './seedData.js';
 import {
+  BINDO_MERDEKA_BANKS,
+  BINDO_MERDEKA_QUESTIONS,
+  BINDO_MERDEKA_TOPICS,
+} from './seedBindoMerdeka.js';
+import {
   cleanDisplayText,
   normalizeSchoolName,
   normalizeStudentName,
@@ -300,7 +305,84 @@ export function initDatabase() {
     backfillStudentIdentityFields();
   }
   ensureOwnerAdminAccount();
+  ensureBindoMerdekaQuestionBanks();
   databaseInitialized = true;
+}
+
+export function ensureBindoMerdekaQuestionBanks() {
+  const ownerRow =
+    (db.prepare("SELECT id FROM profiles WHERE id = 'usr-teacher'").get() as { id: string } | undefined) ??
+    (db.prepare("SELECT id FROM profiles WHERE id = 'usr-owner'").get() as { id: string } | undefined) ??
+    (db.prepare('SELECT id FROM profiles ORDER BY created_at ASC LIMIT 1').get() as { id: string } | undefined);
+
+  if (!ownerRow) return;
+
+  const subjectExists = db
+    .prepare("SELECT id FROM subjects WHERE id = 'sub-bindo'")
+    .get() as { id: string } | undefined;
+  if (!subjectExists) return;
+
+  db.exec('BEGIN');
+  try {
+    const insertBank = db.prepare(
+      `INSERT OR IGNORE INTO question_banks (id, name, description, owner_id, is_shared)
+       VALUES (?, ?, ?, ?, 1)`,
+    );
+    for (const bank of BINDO_MERDEKA_BANKS) {
+      insertBank.run(bank.id, bank.name, bank.description, ownerRow.id);
+    }
+
+    const insertTopic = db.prepare(
+      `INSERT OR IGNORE INTO topics (id, subject_id, grade_level, name)
+       VALUES (?, ?, ?, ?)`,
+    );
+    for (const topic of BINDO_MERDEKA_TOPICS) {
+      insertTopic.run(topic.id, topic.subjectId, topic.gradeLevel, topic.name);
+    }
+
+    const insertQuestion = db.prepare(
+      `INSERT OR IGNORE INTO questions (
+        id, bank_id, title, hidden_answer, category, subject_id, grade_level, difficulty,
+        clue, explanation, image_key, learning_objective, points, time_limit_seconds,
+        allowed_attempts, game_mode, creator_id, is_public, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, 1, 'published')`,
+    );
+    for (const q of BINDO_MERDEKA_QUESTIONS) {
+      insertQuestion.run(
+        q.id,
+        q.bankId,
+        q.title,
+        q.hiddenAnswer,
+        q.category,
+        q.subjectId,
+        q.gradeLevel,
+        q.difficulty,
+        q.clue,
+        q.explanation,
+        q.learningObjective,
+        q.points,
+        q.timeLimitSeconds,
+        q.allowedAttempts,
+        q.gameMode,
+        ownerRow.id,
+      );
+    }
+
+    // Keep KUITANSI baku spelling updated on existing databases without overwriting teacher edits elsewhere
+    db.prepare(
+      `UPDATE questions
+       SET hidden_answer = 'KUITANSI',
+           clue = 'Tanda bukti resmi (ejaan baku KBBI) bahwa seseorang telah menyerahkan atau menerima sejumlah uang.',
+           explanation = 'Bentuk baku menurut KBBI adalah kuitansi (bukan kwitansi).',
+           learning_objective = 'Memahami jenis dokumen transaksi dan kuitansi pembayaran baku'
+       WHERE id = 'q-bi-k6-b6-3' AND hidden_answer = 'KWITANSI'`,
+    ).run();
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export function ensureOwnerAdminAccount() {
